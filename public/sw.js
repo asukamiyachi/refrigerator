@@ -1,7 +1,7 @@
 // もんすたーれいぞうこ Service Worker
 // 画面の部品（HTML・CSS・JS・画像・フォント・読み取りライブラリ）を端末に保存して、2回目以降すぐ開けるようにする。
 // データ（/api）は常に最新を取りに行き、圏外のときだけ前回の結果を見せる。
-const VERSION = 'v2';
+const VERSION = 'v3';
 const SHELL = `shell-${VERSION}`;
 const ASSETS = `assets-${VERSION}`;
 const DATA = `data-${VERSION}`;
