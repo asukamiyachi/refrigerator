@@ -409,6 +409,8 @@ code { background: #f3ece2; padding: 1px 6px; border-radius: 6px; font-size: 13p
 .empty p { margin: 6px 0 12px; }
 .loading-page { text-align: center; padding: 60px 0; font-weight: 800; color: var(--ink-2); }
 .loading-page img { animation: bob 1.2s ease-in-out infinite; }
+/* 読み込み中はページ全体をスクロールさせない（スマホの引っぱり動作も止める） */
+html:has(.loading-page), html:has(.loading-page) body { overflow: hidden; overscroll-behavior: none; touch-action: none; }
 @keyframes bob { 50% { transform: translateY(-8px); } }
 .error-box { background: #fde4e1; color: #b3261e; border-radius: 18px; padding: 14px; font-weight: 800; display: flex; align-items: center; gap: 12px; }
 .error-box img { width: 70px; }
