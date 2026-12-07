@@ -821,76 +821,80 @@ async function drawStock(alive = () => true) {
   const focusSearch = document.activeElement?.id === 'stock-q';
   const caret = focusSearch ? document.activeElement.selectionStart : null;
 
-  const tabMon = { fridge: 'mon-camera.png', freezer: 'mon-purple.png', pantry: 'mon-yellow.png' };
-  const tabIcon = { fridge: ICON.fridge, freezer: ICON.snow, pantry: ICON.box };
-  const tabs = ['fridge', 'freezer', 'pantry'].map((k) => `
-    <button role="tab" class="storage-tab ${k}" aria-selected="${st.storage === k}" data-action="stock-storage" data-v="${k}">
-      <img class="tab-mon" src="/img/${tabMon[k]}" alt="" style="${k === 'fridge' ? 'width:96px' : k === 'freezer' ? 'width:60px' : 'width:54px'}">
-      ${tabIcon[k]}${STORAGE_LABEL[k]}<span class="num">${counts[k]}</span></button>`).join('');
+  const total = counts.fridge + counts.freezer + counts.pantry;
+  const segs = [['', 'すべて', total], ['fridge', '冷蔵', counts.fridge], ['freezer', '冷凍', counts.freezer], ['pantry', '常温', counts.pantry]]
+    .map(([k, l, n]) => `<button role="tab" aria-selected="${st.storage === k}" data-action="stock-storage" data-v="${k}">${l}<span>${n}</span></button>`).join('');
 
-  const label = !isActive ? '記録' : st.storage ? STORAGE_LABEL[st.storage] : 'すべて';
-  const rows = list.map((it) => {
-    const m = monster(it);
+  const dayText = (it) => {
+    const d = it.daysLeft;
+    if (d < 0) return `<b>${-d}</b><small>日過ぎ</small>`;
+    if (d === 0) return '<b class="w">今日</b>';
+    if (d === 1) return '<b class="w">明日</b>';
+    return `<small>あと</small><b>${d}</b><small>日</small>`;
+  };
+  const row = (it, k) => {
     const sel = st.selected.has(it.id);
     const finished = !isActive;
-    return `<button class="item-row ${st.selecting ? 'selecting' : ''} ${sel ? 'selected' : ''}" data-action="${st.selecting ? 'stock-toggle' : 'open-item'}" data-id="${it.id}"
+    const sub = [st.storage ? '' : STORAGE_LABEL[it.storage], it.location, it.quantity].filter(Boolean).map(esc).join('・');
+    return `<button class="srow u-${finished ? 'done' : it.urgency} ${sel ? 'selected' : ''}" style="--i:${k}" data-action="${st.selecting ? 'stock-toggle' : 'open-item'}" data-id="${it.id}"
         ${st.selecting ? `role="checkbox" aria-checked="${sel}"` : ''} aria-label="${esc(it.name)}、${finished ? (it.status === 'used' ? '使い切り済み' : '廃棄済み') : esc(badgeText(it))}、${EXPIRY_LABEL[it.expiryType]} ${md(it.expiryDate)}">
-      ${st.selecting ? `<span class="check-box">${sel ? ICON.check : ''}</span>` : ''}
-      <span class="row-photo tone-${finished ? 'done' : it.urgency}">${foodImg(it, 'food')}</span>
-      <span class="item-meta"><h3>${esc(it.name)}</h3>
-        <span class="meta-line">${STORAGE_LABEL[it.storage]}${it.location ? '・' + esc(it.location) : ''}${it.quantity ? '・' + esc(it.quantity) : ''}</span></span>
-      <span class="item-due">
-        ${finished
-          ? `<span class="badge u-${it.status}">${it.status === 'used' ? '使い切り' : '廃棄'}</span><span class="due-date">${fmtTime(it.finishedAt)}</span>`
-          : `<span class="badge u-${it.urgency}">${esc(badgeText(it))}</span><span class="due-date">${md(it.expiryDate)}</span>`}
-      </span>
-      ${st.selecting ? '' : ICON.chev}
+      ${st.selecting ? `<span class="sck">${sel ? ICON.check : ''}</span>` : ''}
+      <span class="sphoto">${foodImg(it, 'food')}</span>
+      <span class="smeta"><b>${esc(it.name)}</b><small>${sub || EXPIRY_LABEL[it.expiryType]}</small></span>
+      <span class="sdue">${finished
+        ? `<em class="${it.status}">${it.status === 'used' ? '使い切り' : '廃棄'}</em><small>${fmtTime(it.finishedAt)}</small>`
+        : `<span class="dn">${dayText(it)}</span><small>${md(it.expiryDate)}</small>`}</span>
     </button>`;
-  }).join('');
+  };
+  // 期限順のときは「期限切れ／今日・明日／1週間以内／余裕あり」でまとめる
+  let body = '';
+  if (isActive && st.sort === 'expiry' && !st.due) {
+    const groups = [['期限切れ', (i) => i.daysLeft < 0], ['今日・明日', (i) => i.daysLeft >= 0 && i.daysLeft <= 1], ['1週間以内', (i) => i.daysLeft > 1 && i.daysLeft <= 7], ['余裕あり', (i) => i.daysLeft > 7]];
+    let k = 0;
+    for (const [g, f] of groups) {
+      const xs = list.filter(f);
+      if (xs.length) body += `<h3 class="sgroup">${g}<span>${xs.length}</span></h3>` + xs.map((it) => row(it, k++)).join('');
+    }
+  } else body = list.map(row).join('');
 
   const emptyMsg = st.q || st.due
     ? `見つかりません<br><button class="btn btn-sm btn-soft" data-action="stock-clear" style="margin-top:8px">条件をクリア</button>`
     : isActive ? 'ここは空っぽ' : 'まだ記録はありません';
 
   $main.innerHTML = `
-    <div class="today-top"><h1 class="page-title">在庫</h1><img class="chef" src="/img/mon-chef-small.png" alt=""></div>
-    <div class="search">${ICON.search}<label class="sr-only" for="stock-q">食材名で検索</label>
-      <input id="stock-q" type="search" placeholder="さがす" value="${esc(st.q)}" autocomplete="off"></div>
-    <div class="chips" role="group" aria-label="絞り込みと並び替え">
-      <button class="chip brown" data-action="stock-due" data-v="expired" aria-pressed="${st.due === 'expired'}">期限切れ</button>
-      <button class="chip red" data-action="stock-due" data-v="today" aria-pressed="${st.due === 'today'}">今日まで</button>
-      <button class="chip yellow" data-action="stock-due" data-v="soon" aria-pressed="${st.due === 'soon'}">${s.soonDays}日以内</button>
-      <span class="chip-sep"></span>
-      <button class="chip gray" data-action="stock-storage" data-v="" aria-pressed="${!st.storage}">全部</button>
+    <div class="stock-top">
+      <h1 class="page-title">${isActive ? '在庫' : '記録'}<span class="pt-n">${list.length}</span></h1>
+      <div class="stock-acts">
+        ${isActive && list.length ? `<button class="pill-btn" data-action="stock-selecting" aria-pressed="${st.selecting}">${st.selecting ? '完了' : '選択'}</button>` : ''}
+        <button class="pill-btn" data-action="stock-view" data-v="${isActive ? 'finished' : 'active'}">${isActive ? '記録' : '在庫へ'}</button>
+      </div>
+    </div>
+    <div class="stock-tools">
+      <div class="search">${ICON.search}<label class="sr-only" for="stock-q">食材名で検索</label>
+        <input id="stock-q" type="search" placeholder="さがす" value="${esc(st.q)}" autocomplete="off"></div>
       <label class="sr-only" for="stock-sort">並び替え</label>
-      <select id="stock-sort" class="select sort-select" ${isActive ? '' : 'disabled'}>
+      <select id="stock-sort" class="sort-pill" ${isActive ? '' : 'disabled'}>
         <option value="expiry" ${st.sort === 'expiry' ? 'selected' : ''}>期限順</option>
-        <option value="expiryDesc" ${st.sort === 'expiryDesc' ? 'selected' : ''}>期限が遠い</option>
+        <option value="expiryDesc" ${st.sort === 'expiryDesc' ? 'selected' : ''}>遠い順</option>
         <option value="created" ${st.sort === 'created' ? 'selected' : ''}>新しい順</option>
         <option value="name" ${st.sort === 'name' ? 'selected' : ''}>名前順</option>
       </select>
     </div>
-    ${isActive ? `<div class="storage-tabs" role="tablist" aria-label="保存場所">${tabs}</div>` : ''}
-    <section class="stock-panel ${isActive && st.storage ? '' : 'all'}" ${!isActive ? 'style="margin-top:14px"' : ''}>
-      <div class="panel-head">
-        <h2>${label} <span class="cnt-sm">${list.length}</span></h2>
-        <div class="view-switch" role="group" aria-label="表示する食材">
-          <button data-action="stock-view" data-v="active" aria-pressed="${isActive}">在庫</button>
-          <button data-action="stock-view" data-v="finished" aria-pressed="${!isActive}">記録</button>
-        </div>
-        ${isActive && list.length ? `<button class="link-pill" data-action="stock-selecting" aria-pressed="${st.selecting}">${st.selecting ? 'やめる' : 'まとめて'}</button>` : ''}
-      </div>
-      ${list.length ? `<div class="stock-list">${rows}</div>` : `<div class="empty"><img src="/img/mon-green.png" alt=""><p>${emptyMsg}</p></div>`}
-      ${st.selecting ? `<div class="select-bar" role="region" aria-label="まとめて管理">
-        <span class="n">${st.selected.size}品を選択中</span>
-        <button class="btn btn-sm btn-soft" data-action="stock-all">${st.selected.size === list.length ? '全解除' : '全選択'}</button>
-        <button class="btn btn-sm btn-primary" data-action="stock-bulk" data-v="used" ${st.selected.size ? '' : 'disabled'}>使い切った</button>
-        <button class="btn btn-sm btn-danger-outline" data-action="stock-bulk" data-v="discarded" ${st.selected.size ? '' : 'disabled'}>廃棄</button>
-        <label class="sr-only" for="bulk-move">保存場所を移動</label>
-        <select id="bulk-move" class="select" style="width:auto;min-height:36px;font-size:14px" ${st.selected.size ? '' : 'disabled'}>
-          <option value="">場所を移動…</option><option value="fridge">冷蔵へ</option><option value="freezer">冷凍へ</option><option value="pantry">常温へ</option></select>
-      </div>` : ''}
-    </section>
+    ${isActive ? `<div class="sseg" role="tablist" aria-label="保存場所">${segs}</div>
+    <div class="sfilters" role="group" aria-label="絞り込み">
+      <button data-action="stock-due" data-v="expired" class="f-ex" aria-pressed="${st.due === 'expired'}">期限切れ</button>
+      <button data-action="stock-due" data-v="today" class="f-td" aria-pressed="${st.due === 'today'}">今日まで</button>
+      <button data-action="stock-due" data-v="soon" class="f-sn" aria-pressed="${st.due === 'soon'}">${s.soonDays}日以内</button>
+    </div>` : ''}
+    ${list.length ? `<div class="slist">${body}</div>` : `<div class="empty"><img src="/img/mon-green.png" alt=""><p>${emptyMsg}</p></div>`}
+    ${st.selecting ? `<div class="sbar" role="region" aria-label="まとめて管理">
+      <button class="sbar-all" data-action="stock-all"><b>${st.selected.size}</b>品${st.selected.size === list.length ? '・全解除' : '・全選択'}</button>
+      <button class="sbar-b used" data-action="stock-bulk" data-v="used" ${st.selected.size ? '' : 'disabled'}>使い切り</button>
+      <button class="sbar-b disc" data-action="stock-bulk" data-v="discarded" ${st.selected.size ? '' : 'disabled'}>廃棄</button>
+      <label class="sr-only" for="bulk-move">保存場所を移動</label>
+      <select id="bulk-move" class="sbar-b" ${st.selected.size ? '' : 'disabled'}>
+        <option value="">移動</option><option value="fridge">冷蔵へ</option><option value="freezer">冷凍へ</option><option value="pantry">常温へ</option></select>
+    </div>` : ''}
     ${isActive && !st.selecting ? `<button class="fab" data-action="manual-add" aria-label="手入力で登録"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>` : ''}`;
 
   const qInput = document.getElementById('stock-q');
