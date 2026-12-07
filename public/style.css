@@ -1260,3 +1260,6 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 .ipick span { overflow: hidden; }
 .tcheck { padding: 0; line-height: 0; box-sizing: border-box; }
 .tcheck svg { display: block; margin: 0; }
+/* v12: チェックを絶対配置で中央に */
+.tcheck { position: relative; display: block; flex: none; align-self: center; -webkit-appearance: none; appearance: none; }
+.tcheck svg { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); }
