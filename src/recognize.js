@@ -1,108 +1,170 @@
-// 画像認識
-// macOS の Vision フレームワーク（vision/vision.swift をコンパイルしたもの）を呼び出し、
-// その結果（バーコード・文字・画像分類）から「食材の候補」を組み立てます。
-// すべてこのMacの中で処理され、画像を外部に送信しません。
-const { execFile } = require('node:child_process');
-const fs = require('node:fs');
-const path = require('node:path');
+// 画像認識の結果から「食材の候補」を組み立てる
+// 写真そのものはスマホのブラウザの中で読み取り（バーコード: zxing-wasm / BarcodeDetector、文字: Tesseract.js）、
+// サーバーには「読めたバーコードの値と位置」「読めた文字と位置」だけが届きます。写真は送られません。
+// ここでは次のことをします。
+//   1. バーコードのチェックデジット検証と、位置の重なりによる重複除去（同じJANでも位置が違えば別の商品）
+//   2. 文字から期限の日付と種類（賞味／消費）を探す（製造日・ロット・価格などは除外）
+//   3. 商品（バーコード・商品名）と期限を、距離の上限つきで一対一に対応付ける
+//   4. 曖昧なものは推測で確定せず「要確認」にする
 const dates = require('./dates');
 const { FOODS, findFood } = require('./foods');
 
-const ROOT = path.join(__dirname, '..');
-const BIN = path.join(ROOT, 'vision', 'vision');
-const SRC = path.join(ROOT, 'vision', 'vision.swift');
-
-/** 認識エンジンが使えるか。無ければコンパイルを試みる */
-let availability = null;
-function ensureEngine() {
-  if (availability) return availability;
-  availability = new Promise((resolve) => {
-    if (process.env.DISABLE_VISION) return resolve({ ok: false, reason: '画像認識をオフにしています' });
-    if (process.platform !== 'darwin') return resolve({ ok: false, reason: 'macOS以外では画像認識に対応していません' });
-    if (fs.existsSync(BIN) && fs.statSync(BIN).mtimeMs >= fs.statSync(SRC).mtimeMs) return resolve({ ok: true });
-    execFile('swiftc', ['-O', SRC, '-o', BIN], { timeout: 180000 }, (err, _o, stderr) => {
-      if (err) resolve({ ok: false, reason: '認識エンジンをコンパイルできませんでした（Xcode Command Line Tools が必要です）: ' + String(stderr || err.message).slice(0, 200) });
-      else resolve({ ok: true });
-    });
-  });
-  return availability;
-}
-
-/** Vision を実行して生の結果を得る */
-async function runVision(imagePath) {
-  const eng = await ensureEngine();
-  if (!eng.ok) {
-    const e = new Error(eng.reason);
-    e.status = 501;
-    throw e;
-  }
-  return new Promise((resolve, reject) => {
-    execFile(BIN, ['recognize', imagePath], { timeout: 60000, maxBuffer: 10 * 1024 * 1024 }, (err, stdout, stderr) => {
-      if (err) return reject(new Error('画像認識に失敗しました: ' + String(stderr || err.message).slice(0, 200)));
-      try {
-        resolve(JSON.parse(stdout));
-      } catch {
-        reject(new Error('画像認識の結果を読み取れませんでした'));
-      }
-    });
-  });
-}
-
-// ---------- 文字列から日付を探す ----------
+// ---------- 文字の正規化 ----------
 
 /** 全角数字・記号を半角に */
 function normalize(s) {
-  return s
-    .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
-    .replace(/[．。・]/g, '.')
+  return String(s)
+    .replace(/[０-９Ａ-Ｚａ-ｚ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+    .replace(/[．。・･]/g, '.')
     .replace(/[／]/g, '/')
-    .replace(/[－ー―‐]/g, '-')
+    .replace(/[－ー―‐−]/g, '-')
+    .replace(/[：]/g, ':')
     .replace(/\s+/g, ' ');
+}
+
+/** 数字の並びの中に混ざった、OCRがよく間違える文字を数字に直す（O→0、l/I/|→1、S→5、B→8 など） */
+function fixDigits(s) {
+  const map = { O: '0', o: '0', D: '0', Q: '0', l: '1', I: '1', '|': '1', i: '1', S: '5', s: '5', B: '8', Z: '2', z: '2', G: '6', b: '6', g: '9', q: '9' };
+  return s.replace(/[\dOoDQlI|iSsBZzGbgq][\dOoDQlI|iSsBZzGbgq./\-年月日 ]*[\dOoDQlI|iSsBZzGbgq]/g, (run) => {
+    const digits = (run.match(/\d/g) || []).length;
+    const letters = (run.match(/[OoDQlI|iSsBZzGbgq]/g) || []).length;
+    if (digits < 3 || letters > digits / 2) return run; // 数字が少ない＝ただの英単語
+    return run.replace(/[OoDQlI|iSsBZzGbgq]/g, (c) => map[c]);
+  });
+}
+
+// 期限ではない日付・数字を示す言葉
+const NOT_EXPIRY = /製造|製年月日|加工日|加工年月日|包装日|包装年月日|採卵|産卵|ロット|LOT|Lot|lot|No\.|NO\.|製番|価格|円|¥|￥|kcal|税込|税抜|TEL|Tel|tel|電話|〒/;
+const EXPIRY_WORD = /賞味期限|消費期限|賞味|消費|期限|品質保持|BEST BEFORE|Best before|best before|EXP|Exp|exp|USE BY|Use by/;
+
+function expiryTypeIn(text) {
+  const t = normalize(text);
+  if (/消費期限|消費|USE BY|Use by|use by/.test(t)) return 'consume';
+  if (/賞味期限|賞味|品質保持|BEST BEFORE|Best before|best before/.test(t)) return 'best';
+  return null;
 }
 
 /**
  * テキストから期限らしい日付をすべて取り出す
- * 対応: 2025.01.21 / 2025/1/21 / 2025-01-21 / 2025年1月21日 / 25.01.21 / 令和7年1月21日 / 1月21日 / 01.21（年なし）
+ * 対応: 2026/12/10 2026.12.10 2026-12-10 26.12.10 20261210 261210（期限の言葉があるときだけ）
+ *      2026年12月10日 令和8年12月10日 R8.12.10 12月10日 12.10（年なし→推測・要確認） 全角数字
+ * 返り値: [{ date, raw, yearGuessed, compact, kind: 'expiry' | 'other' | 'unknown' }]
+ *   kind=other … 製造日・ロット・価格など期限ではないと分かる数字（候補にしない）
  */
 function findDates(text, today = dates.today()) {
-  const s = normalize(text);
+  const s = fixDigits(normalize(text));
+  const hasExpiryWord = EXPIRY_WORD.test(s);
+  const hasNotWord = NOT_EXPIRY.test(s);
   const found = [];
-  const push = (y, m, d, raw, yearGuessed) => {
-    const ds = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-    if (dates.isValidDate(ds) && y >= 2000 && y <= 2100) found.push({ date: ds, raw, yearGuessed });
-  };
   const used = [];
+  const kindAt = (start) => {
+    // 日付の直前（同じ行の前の方）にある言葉で、その日付が何の日付かを判断する
+    const before = s.slice(Math.max(0, start - 14), start);
+    const lastIdx = (re) => { let k = -1; for (const m of before.matchAll(new RegExp(re.source, 'g'))) k = m.index; return k; };
+    const e = lastIdx(/賞味|消費|期限|品質保持|BEST|Best|best|EXP|Exp|exp|USE|Use/);
+    const n = lastIdx(NOT_EXPIRY);
+    if (n >= 0 && n > e) return 'other';
+    if (e >= 0) return 'expiry';
+    if (hasExpiryWord && !hasNotWord) return 'expiry';
+    if (hasNotWord && !hasExpiryWord) return 'other';
+    return 'unknown';
+  };
+  const push = (y, m, d, raw, start, opt = {}) => {
+    const ds = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    if (!dates.isValidDate(ds) || y < 2000 || y > 2100) return false;
+    found.push({ date: ds, raw: raw.trim(), yearGuessed: !!opt.yearGuessed, compact: !!opt.compact, kind: kindAt(start) });
+    return true;
+  };
   const take = (re, fn) => {
     for (const m of s.matchAll(re)) {
       const start = m.index, end = m.index + m[0].length;
       if (used.some(([a, b]) => start < b && end > a)) continue;
-      used.push([start, end]);
-      fn(m);
+      if (fn(m, start) !== false) used.push([start, end]);
     }
   };
-  take(/令和\s*(\d{1,2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日?/g, (m) => push(2018 + Number(m[1]), +m[2], +m[3], m[0], false));
-  take(/(20\d{2})\s*[.\/\-年]\s*(\d{1,2})\s*[.\/\-月]\s*(\d{1,2})\s*日?/g, (m) => push(+m[1], +m[2], +m[3], m[0], false));
-  take(/(?<!\d)(\d{2})\s*[.\/\-]\s*(\d{1,2})\s*[.\/\-]\s*(\d{1,2})(?!\d)/g, (m) => push(2000 + Number(m[1]), +m[2], +m[3], m[0], false));
-  // 年なし（月日だけ）：今日から見て近い将来の年とみなす（＝推測なので要確認扱い）
+  // 13桁・8桁のバーコードや長い数字の中は日付として読まない
+  take(/\d{9,}/g, () => true);
+  take(/(?:令和|R)\s*(\d{1,2})\s*[年.\/-]\s*(\d{1,2})\s*[月.\/-]\s*(\d{1,2})\s*日?/g, (m, i) => push(2018 + Number(m[1]), +m[2], +m[3], m[0], i));
+  take(/(20\d{2})\s*[.\/\-年]\s*(\d{1,2})\s*[.\/\-月]\s*(\d{1,2})\s*日?/g, (m, i) => push(+m[1], +m[2], +m[3], m[0], i));
+  take(/(?<![\d.\/])(\d{2})\s*[.\/\-]\s*(\d{1,2})\s*[.\/\-]\s*(\d{1,2})(?![\d.\/])/g, (m, i) => push(2000 + Number(m[1]), +m[2], +m[3], m[0], i));
+  // 区切りの無い 20261210 / 261210：ロット番号などと見分けにくいので、期限の言葉が同じ行にあるときだけ
+  take(/(?<!\d)(20\d{2})(\d{2})(\d{2})(?!\d)/g, (m, i) => (hasExpiryWord ? push(+m[1], +m[2], +m[3], m[0], i, { compact: true }) : false));
+  take(/(?<!\d)(\d{2})(\d{2})(\d{2})(?!\d)/g, (m, i) => (hasExpiryWord ? push(2000 + Number(m[1]), +m[2], +m[3], m[0], i, { compact: true }) : false));
+  // 年なし（月日だけ）：今日から見て近い将来の年とみなす（＝推測なので必ず要確認）
   const ty = Number(today.slice(0, 4));
-  const guess = (mo, d, raw) => {
+  const guess = (mo, d, raw, i) => {
     let y = ty;
     const ds = `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
     if (dates.isValidDate(ds) && dates.diffDays(today, ds) < -60) y += 1; // 2か月以上前なら来年
-    push(y, mo, d, raw, true);
+    return push(y, mo, d, raw, i, { yearGuessed: true });
   };
-  take(/(?<!\d)(\d{1,2})\s*月\s*(\d{1,2})\s*日/g, (m) => guess(+m[1], +m[2], m[0]));
-  take(/(?<![\d.\/])(\d{1,2})\s*[.\/]\s*(\d{1,2})(?![\d.\/])/g, (m) => {
-    if (+m[1] >= 1 && +m[1] <= 12) guess(+m[1], +m[2], m[0]);
+  take(/(?<!\d)(\d{1,2})\s*月\s*(\d{1,2})\s*日/g, (m, i) => guess(+m[1], +m[2], m[0], i));
+  take(/(?<![\d.\/:])(\d{1,2})\s*[.\/]\s*(\d{1,2})(?![\d.\/:])/g, (m, i) => {
+    if (!(+m[1] >= 1 && +m[1] <= 12)) return false;
+    return guess(+m[1], +m[2], m[0], i);
   });
   return found;
 }
 
-function expiryTypeIn(text) {
-  if (/消費期限|消費/.test(text)) return 'consume';
-  if (/賞味期限|賞味|品質保持/.test(text)) return 'best';
-  return null;
+// ---------- バーコード ----------
+
+/** EAN-13 / EAN-8 / UPC-A のチェックデジットが正しいか */
+function validBarcode(value) {
+  const v = String(value);
+  if (!/^\d+$/.test(v)) return /^[0-9A-Za-z]{4,32}$/.test(v); // CODE128 など数字以外は形式だけ確認
+  if (![8, 12, 13].includes(v.length)) return false;
+  const digits = v.split('').map(Number);
+  const check = digits.pop();
+  // 右から数えて奇数番目に3を掛ける
+  const sum = digits.reverse().reduce((a, d, i) => a + d * (i % 2 === 0 ? 3 : 1), 0);
+  return (10 - (sum % 10)) % 10 === check;
 }
+
+const area = (b) => Math.max(0, b.w) * Math.max(0, b.h);
+/** 2つの枠の重なり具合（小さい方に対する割合） */
+function overlap(a, b) {
+  const x0 = Math.max(a.x, b.x), y0 = Math.max(a.y, b.y);
+  const x1 = Math.min(a.x + a.w, b.x + b.w), y1 = Math.min(a.y + a.h, b.y + b.h);
+  const inter = Math.max(0, x1 - x0) * Math.max(0, y1 - y0);
+  const small = Math.min(area(a), area(b));
+  return small > 0 ? inter / small : 0;
+}
+
+// ---------- 位置 ----------
+
+const center = (b) => ({ x: b.x + b.w / 2, y: b.y + b.h / 2 });
+// 期限の印字はバーコードや商品名の上下に並ぶことが多いので、横方向のずれを重く見た距離
+function dist(a, b) {
+  const p = center(a), q = center(b);
+  return Math.hypot((p.x - q.x) * 1.6, p.y - q.y);
+}
+/** 2つの枠の「すき間」の距離（中心ではなく縁どうし）。大きなバーコードと小さな印字の組でも公平に比べる */
+function gap(a, b) {
+  const dx = Math.max(0, Math.max(a.x, b.x) - Math.min(a.x + a.w, b.x + b.w));
+  const dy = Math.max(0, Math.max(a.y, b.y) - Math.min(a.y + a.h, b.y + b.h));
+  return Math.hypot(dx * 1.6, dy);
+}
+
+/** 同じ位置で複数の読み方（BarcodeDetector と zxing、全体と部分）に読まれたものを1つにまとめる。位置が違えば同じJANでも別の商品 */
+function dedupeBarcodes(list) {
+  const out = [];
+  for (const b of list) {
+    const same = out.find((o) => o.value === b.value && (overlap(o.box, b.box) > 0.3 || dist(o.box, b.box) < Math.max(o.box.w, b.box.w, 0.04) * 0.6));
+    if (same) {
+      same.engines = [...new Set([...same.engines, ...(b.engines || [b.engine]).filter(Boolean)])];
+      continue;
+    }
+    out.push({ ...b, engines: [...new Set((b.engines || [b.engine]).filter(Boolean))] });
+  }
+  return out;
+}
+
+// 商品と期限を結びつけてよい最大の距離（写真の幅・高さに対する割合、縁どうし）。これより遠い日付は「どの商品か分からない」とする
+const MAX_LINK = 0.2;
+// 2番目に近い商品との差がこれより小さいと「どちらの商品の期限か曖昧」
+const AMBIGUOUS_RATIO = 1.35;
+// 商品名の文字とバーコードを同じ商品とみなす最大の距離
+const NAME_LINK = 0.3;
 
 /** カタログの食材名をテキスト中から探す（長い名前を優先） */
 function findFoodNames(text) {
@@ -114,137 +176,181 @@ function findFoodNames(text) {
   return hits;
 }
 
-const center = (b) => ({ x: b.x + b.w / 2, y: b.y + b.h / 2 });
-// ラベルは縦長に並ぶことが多いので、横方向のずれを重く見た距離
-const dist = (a, b) => {
-  const p = center(a), q = center(b);
-  return Math.hypot((p.x - q.x) * 2, p.y - q.y);
-};
-
 /**
- * Vision の生結果 → 食材候補
+ * 読み取り結果 → 食材候補
+ * raw = { barcodes: [{value, box, format?, engine?}], texts: [{text, confidence, box}] }
  * lookupBarcode(code) で、過去に登録したバーコードの商品名を引く
  */
 function buildCandidates(raw, lookupBarcode = () => null, today = dates.today()) {
-  const texts = (raw.texts || []).filter((t) => t.text && t.text.trim());
-  const candidates = [];
+  const texts = (raw.texts || []).filter((t) => t.text && t.text.trim() && t.box);
 
-  // 1) 文字から食材名を見つける
-  for (const t of texts) {
-    for (const h of findFoodNames(t.text)) {
-      // 同じ食材が近くで重複して見つかったら1つにまとめる
-      if (candidates.some((c) => c.food === h.food && dist(c.box, t.box) < 0.15)) continue;
-      candidates.push({ food: h.food, name: h.food.name, nameSource: 'text', nameEvidence: t.text, box: t.box, barcode: '', confidence: t.confidence });
-    }
-  }
+  // 1) バーコード：チェックデジットを確かめ、同じ位置の重複だけをまとめる
+  const codes = dedupeBarcodes((raw.barcodes || []).filter((b) => b.box && validBarcode(b.value)));
 
-  // 2) バーコード：近くの食材候補に付ける。無ければ単独の候補にする
-  for (const b of raw.barcodes || []) {
+  // 2) 商品（＝1個の実物）を作る。バーコード1本＝商品1個
+  const items = codes.map((b) => {
     const learned = lookupBarcode(b.value);
-    let target = null;
-    let best = 0.8;
-    for (const c of candidates) {
-      if (c.barcode) continue;
-      const d = dist(c.box, b.box);
-      if (d < best) { best = d; target = c; }
-    }
-    if (target) {
-      target.barcode = b.value;
-      if (learned && learned !== target.name) target.barcodeConflict = learned;
-    } else {
-      candidates.push({
-        food: findFood(learned), name: learned || '', nameSource: learned ? 'barcode' : null,
-        nameEvidence: learned ? `登録済みバーコード ${b.value}` : '', box: b.box, barcode: b.value, confidence: 1,
-      });
-    }
-  }
-
-  // 3) 日付：一番近い候補に割り当てる
-  const dateHits = [];
-  texts.forEach((t, i) => {
-    for (const d of findDates(t.text, today)) {
-      // 「消費期限」などの文字は同じ行か、すぐ上の行にあることが多い
-      const prev = texts.find((u, j) => j !== i && Math.abs(center(u.box).x - center(t.box).x) < 0.25 && t.box.y - (u.box.y + u.box.h) < 0.05 && t.box.y - u.box.y > 0);
-      if (dateHits.some((h) => h.date === d.date && dist(h.box, t.box) < 0.15)) continue; // 分割認識による重複
-      dateHits.push({ ...d, box: t.box, line: t.text, confidence: t.confidence, expiryType: expiryTypeIn(t.text) || (prev && expiryTypeIn(prev.text)) });
-    }
-  });
-  for (const d of dateHits) {
-    let target = null;
-    let best = Infinity;
-    for (const c of candidates) {
-      const dd = dist(c.box, d.box);
-      if (dd < best) { best = dd; target = c; }
-    }
-    if (target && !target.date) target.date = d;
-    else if (target && target.date.date === d.date) continue;
-    else candidates.push({ food: null, name: '', nameSource: null, box: d.box, barcode: '', date: d });
-  }
-
-  // 4) 文字もバーコードも無い場合だけ、画像分類（写っている物の推定）を使う
-  let classification = null;
-  if (candidates.length === 0) {
-    for (const l of raw.labels || []) {
-      const f = FOODS.find((ff) => ff.labels.includes(l.label));
-      if (f && l.confidence >= 0.3) {
-        classification = { food: f, label: l.label, confidence: l.confidence };
-        break;
-      }
-    }
-    if (classification) {
-      candidates.push({ food: classification.food, name: classification.food.name, nameSource: 'classify', nameEvidence: `画像分類「${classification.label}」 信頼度${Math.round(classification.confidence * 100)}%`, box: null, barcode: '', confidence: classification.confidence });
-    }
-  }
-
-  // 画面用に整形
-  return candidates.map((c) => {
-    const warnings = [];
-    if (!c.name) warnings.push(c.barcode ? 'バーコードは読めましたが商品名が分かりません（初回は手入力してください。次回から自動で入ります）' : '食材名を読み取れませんでした');
-    if (c.nameSource === 'classify') warnings.push('食材名は写真の見た目からの推定です');
-    if (c.barcodeConflict) warnings.push(`このバーコードは以前「${c.barcodeConflict}」で登録されています`);
-    let expiryDate = '';
-    let expiryType = c.food?.expiryType || 'best';
-    let expiryTypeSource = 'default';
-    let dateSource = null;
-    if (c.date) {
-      expiryDate = c.date.date;
-      dateSource = 'ocr';
-      if (c.date.expiryType) { expiryType = c.date.expiryType; expiryTypeSource = 'ocr'; }
-      if (c.date.yearGuessed) warnings.push(`「${c.date.raw}」には年が無いため、${expiryDate.slice(0, 4)}年と推測しました`);
-      if (c.date.confidence < 0.5) warnings.push('日付の読み取りが不確かです');
-      if (expiryDate < today) warnings.push('日付が過去です。正しい期限か確認してください');
-    } else {
-      warnings.push('期限の日付が見つかりませんでした（入力してください）');
-    }
-    if (expiryTypeSource === 'default') warnings.push('期限の種類（消費／賞味）は読み取れなかったため初期値です');
-    const certain = c.name && c.nameSource !== 'classify' && dateSource === 'ocr' && !c.date.yearGuessed && c.date.confidence >= 0.5 && expiryDate >= today;
     return {
-      name: c.name,
-      nameSource: c.nameSource,
-      nameEvidence: c.nameEvidence || '',
-      barcode: c.barcode,
-      expiryType,
-      expiryTypeSource,
-      expiryDate,
-      dateSource,
-      dateEvidence: c.date ? c.date.line : '',
-      storage: c.food?.storage || 'fridge',
-      box: c.box,
-      status: certain ? 'auto' : 'check',
-      warnings,
+      food: findFood(learned), name: learned || '', nameSource: learned ? 'barcode' : null,
+      nameEvidence: learned ? `登録済みバーコード ${b.value}` : '', box: b.box, barcode: b.value,
+      barcodeFormat: b.format || '', engines: b.engines,
     };
   });
+
+  // 3) 文字の中の食材名：近くのバーコード商品に名前として付ける。近くに無ければ名前だけの商品にする
+  const names = [];
+  for (const t of texts) {
+    for (const h of findFoodNames(normalize(t.text))) {
+      if (names.some((n) => n.food === h.food && (overlap(n.box, t.box) > 0.3 || dist(n.box, t.box) < 0.05))) continue; // 同じ文字の読み直し
+      names.push({ food: h.food, text: t.text, box: t.box, confidence: t.confidence });
+    }
+  }
+  const pairs = [];
+  names.forEach((n, ni) => items.forEach((it, ii) => { const d = gap(n.box, it.box); if (d < NAME_LINK) pairs.push([d, ni, ii]); }));
+  pairs.sort((a, b) => a[0] - b[0]);
+  const nameUsed = new Set(), itemNamed = new Set();
+  for (const [, ni, ii] of pairs) {
+    if (nameUsed.has(ni) || itemNamed.has(ii)) continue;
+    nameUsed.add(ni); itemNamed.add(ii);
+    const it = items[ii], n = names[ni];
+    if (it.name && it.name !== n.food.name) it.barcodeConflict = it.name; // 覚えている名前と写っている文字が違う
+    it.food = n.food; it.name = n.food.name; it.nameSource = 'text'; it.nameEvidence = n.text;
+    it.nameBox = n.box;
+  }
+  // 2回目：縦に並んだラベル（上に商品名、下にバーコード）は少し離れていても同じ商品。横位置が重なっているものだけ
+  const xo = (a, b) => Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) / Math.max(1e-6, Math.min(a.w, b.w));
+  const pairs2 = [];
+  names.forEach((n, ni) => items.forEach((it, ii) => {
+    if (nameUsed.has(ni) || itemNamed.has(ii) || !it.barcode) return;
+    const d = gap(n.box, it.box);
+    if (d < NAME_LINK * 1.6 && xo(n.box, it.box) > 0.5) pairs2.push([d, ni, ii]);
+  }));
+  pairs2.sort((a, b) => a[0] - b[0]);
+  for (const [, ni, ii] of pairs2) {
+    if (nameUsed.has(ni) || itemNamed.has(ii)) continue;
+    // 間に別の商品（バーコード）が挟まっていたら結ばない
+    const n = names[ni], it = items[ii];
+    const lo = Math.min(n.box.y, it.box.y), hi = Math.max(n.box.y, it.box.y);
+    if (items.some((o, k) => k !== ii && o.barcode && o.box.y > lo && o.box.y < hi && xo(o.box, it.box) > 0.3)) continue;
+    nameUsed.add(ni); itemNamed.add(ii);
+    if (it.name && it.name !== n.food.name) it.barcodeConflict = it.name;
+    it.food = n.food; it.name = n.food.name; it.nameSource = 'text'; it.nameEvidence = n.text;
+    it.nameBox = n.box;
+  }
+  names.forEach((n, ni) => {
+    if (nameUsed.has(ni)) return;
+    items.push({ food: n.food, name: n.food.name, nameSource: 'text', nameEvidence: n.text, box: n.box, barcode: '' });
+  });
+
+  // 4) 期限の日付を集める（同じ日付の読み直しはまとめる）
+  const dateHits = [];
+  texts.forEach((t, i) => {
+    // 「消費期限」などの言葉は同じ行か、すぐ上（または左）の行にあることが多い
+    const near = texts.filter((u, j) => j !== i && gap(u.box, t.box) < Math.max(t.box.h, 0.015) * 1.6 && center(u.box).y <= center(t.box).y + t.box.h * 0.3);
+    const nearType = near.map((u) => expiryTypeIn(u.text)).find(Boolean) || null;
+    const nearWord = near.some((u) => EXPIRY_WORD.test(normalize(u.text)));
+    const nearNot = near.some((u) => NOT_EXPIRY.test(normalize(u.text)) && !EXPIRY_WORD.test(normalize(u.text)));
+    for (const d of findDates(t.text, today)) {
+      let kind = d.kind;
+      if (kind === 'unknown' && nearWord && !nearNot) kind = 'expiry';
+      if (kind === 'unknown' && nearNot) kind = 'other';
+      if (kind === 'other') continue; // 製造日・ロット・価格は期限にしない
+      if ((d.compact || d.yearGuessed) && kind !== 'expiry') continue; // 区切り無し・年なしは期限の言葉が近くにあるときだけ
+      const hit = { ...d, kind, box: t.box, line: t.text, confidence: t.confidence ?? 1, expiryType: expiryTypeIn(t.text) || nearType };
+      const dup = dateHits.find((h) => h.date === d.date && (overlap(h.box, t.box) > 0.3 || dist(h.box, t.box) < 0.04));
+      if (dup) {
+        const type = dup.expiryType || hit.expiryType;
+        if (hit.confidence > dup.confidence) Object.assign(dup, hit);
+        dup.expiryType = type;
+        continue;
+      }
+      dateHits.push(hit);
+    }
+  });
+
+  // 5) 日付と商品を一対一に対応付ける：近い組から順に決め、距離の上限を超える組は結ばない
+  const cost = [];
+  dateHits.forEach((d, di) => items.forEach((it, ii) => {
+    const c = Math.min(gap(d.box, it.box), it.nameBox ? gap(d.box, it.nameBox) : Infinity);
+    if (c < MAX_LINK) cost.push([c, di, ii]);
+  }));
+  cost.sort((a, b) => a[0] - b[0]);
+  const dateUsed = new Set();
+  const itemDated = new Set();
+  for (const [c, di, ii] of cost) {
+    if (dateUsed.has(di) || itemDated.has(ii)) continue;
+    dateUsed.add(di); itemDated.add(ii);
+    items[ii].date = dateHits[di];
+    // 別の商品もほぼ同じ近さにある → どちらの期限か分からない
+    const second = Math.min(...cost.filter(([, d2, i2]) => d2 === di && i2 !== ii).map(([c2]) => c2), Infinity);
+    if (second < Math.max(c, 0.015) * AMBIGUOUS_RATIO) items[ii].linkAmbiguous = true;
+  }
+  // 結ばれなかった日付
+  dateHits.forEach((d, di) => {
+    if (dateUsed.has(di)) return;
+    const near = cost.filter(([, d2]) => d2 === di)[0];
+    if (near) {
+      // 近くの商品がすでに別の日付を持っている → 候補が2つ。安全のため早い方を採用して要確認
+      const it = items[near[2]];
+      if (it.date && it.date.date !== d.date) {
+        if (d.date < it.date.date) { it.altDates = [...(it.altDates || []), it.date]; it.date = d; }
+        else it.altDates = [...(it.altDates || []), d];
+      }
+      return;
+    }
+    // どの商品からも遠い日付は、名前の無い候補として残す（勝手に他の商品へ付けない）
+    items.push({ food: null, name: '', nameSource: null, box: d.box, barcode: '', date: d, orphanDate: true });
+  });
+
+  // 文字もバーコードも無い場合は候補なし（写っていない情報を作らない）
+  return items.map((c) => shape(c, today));
 }
 
-async function recognizeImage(imagePath, lookupBarcode, today) {
-  const raw = await runVision(imagePath);
-  // 覚えているバーコード名を先に（非同期で）まとめて引いておく
-  const known = {};
-  for (const b of raw.barcodes) known[b.value] = await lookupBarcode(b.value);
+/** 画面用に整形し、自動で確定してよいか（auto）を決める */
+function shape(c, today) {
+  const warnings = [];
+  if (!c.name) warnings.push(c.barcode ? 'バーコードは読めましたが商品名が分かりません（初回は手入力してください。次回から自動で入ります）' : '食材名を読み取れませんでした');
+  if (c.barcodeConflict) warnings.push(`このバーコードは以前「${c.barcodeConflict}」で登録されています`);
+  let expiryDate = '';
+  let expiryType = c.food?.expiryType || 'best';
+  let expiryTypeSource = 'default';
+  let dateSource = null;
+  let risky = false;
+  if (c.date) {
+    expiryDate = c.date.date;
+    dateSource = 'ocr';
+    if (c.date.expiryType) { expiryType = c.date.expiryType; expiryTypeSource = 'ocr'; }
+    if (c.date.yearGuessed) { warnings.push(`「${c.date.raw}」には年が無いため、${expiryDate.slice(0, 4)}年と推測しました`); risky = true; }
+    if (c.date.compact) { warnings.push(`「${c.date.raw}」を日付として読みました。合っているか確認してください`); risky = true; }
+    if (c.date.kind !== 'expiry') { warnings.push('期限を示す言葉が見つかりません（製造日などの可能性があります）'); risky = true; }
+    if ((c.date.confidence ?? 1) < 0.6) { warnings.push('日付の読み取りが不確かです'); risky = true; }
+    if (c.linkAmbiguous) { warnings.push('隣の商品の期限かもしれません。どの商品の期限か確認してください'); risky = true; }
+    if (c.altDates?.length) { warnings.push(`近くに別の日付（${c.altDates.map((d) => d.date).join('、')}）もあります。早い方を入れています`); risky = true; }
+    if (c.orphanDate) warnings.push('どの商品の期限か分かりませんでした');
+    if (expiryDate < today) warnings.push(expiryType === 'consume' ? '消費期限が過ぎています。食べないでください' : '日付が過去です。正しい期限か確認してください');
+  } else {
+    warnings.push('期限の日付が見つかりませんでした（入力してください）');
+  }
+  if (expiryTypeSource === 'default') warnings.push('期限の種類（消費／賞味）は読み取れなかったため初期値です');
+  const certain = !!c.name && dateSource === 'ocr' && !risky && expiryTypeSource === 'ocr' && !c.barcodeConflict && expiryDate >= today;
   return {
-    candidates: buildCandidates(raw, (code) => known[code] || null, today),
-    raw: { texts: raw.texts.map((t) => t.text), barcodes: raw.barcodes.map((b) => b.value), labels: raw.labels.slice(0, 5) },
+    name: c.name,
+    nameSource: c.nameSource,
+    nameEvidence: c.nameEvidence || '',
+    barcode: c.barcode,
+    barcodeFormat: c.barcodeFormat || '',
+    engines: c.engines || [],
+    expiryType,
+    expiryTypeSource,
+    expiryDate,
+    dateSource,
+    dateEvidence: c.date ? c.date.line : '',
+    dateBox: c.date ? c.date.box : null,
+    storage: c.food?.storage || 'fridge',
+    box: c.box,
+    status: certain ? 'auto' : 'check',
+    warnings,
   };
 }
 
-module.exports = { ensureEngine, recognizeImage, buildCandidates, findDates, normalize };
+module.exports = { buildCandidates, findDates, normalize, fixDigits, validBarcode, dedupeBarcodes, expiryTypeIn, overlap, MAX_LINK };

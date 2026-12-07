@@ -27,7 +27,7 @@ async function setup() {
     return { status: res.status, body: await res.json() };
   };
   const close = () => { server.close(); app.db.close(); fs.rmSync(dir, { recursive: true, force: true }); };
-  return { call, close, dir };
+  return { call, close, dir, base };
 }
 
 const milk = { name: '牛乳', quantity: '1本', storage: 'fridge', location: 'ドアポケット', expiryType: 'best', expiryDate: '2026-12-08' };
@@ -201,41 +201,29 @@ test('認識結果の組み立て（文字・日付・バーコードの対応�
   };
   const c = buildCandidates(raw, () => null, '2026-12-07');
   assert.equal(c.length, 2);
-  assert.deepEqual([c[0].name, c[0].expiryType, c[0].expiryDate, c[0].status], ['牛乳', 'best', '2026-12-10', 'auto']);
-  assert.deepEqual([c[1].name, c[1].barcode, c[1].expiryType, c[1].status], ['鶏むね肉', '4974502800122', 'consume', 'check']);
-  assert.ok(c[1].warnings.some((w) => w.includes('過去')));
+  const by = Object.fromEntries(c.map((x) => [x.name, x]));
+  assert.deepEqual([by['牛乳'].expiryType, by['牛乳'].expiryDate, by['牛乳'].status], ['best', '2026-12-10', 'auto']);
+  assert.deepEqual([by['鶏むね肉'].barcode, by['鶏むね肉'].expiryType, by['鶏むね肉'].expiryDate, by['鶏むね肉'].status], ['4974502800122', 'consume', '2026-12-06', 'check']);
+  assert.ok(by['鶏むね肉'].warnings.some((w) => w.includes('消費期限が過ぎています')));
   // 何も読めなければ候補なし（偽の結果を作らない）
   assert.deepEqual(buildCandidates({ barcodes: [], texts: [], labels: [{ label: 'document', confidence: 0.9 }] }), []);
 });
 
-test('画像アップロードの検証と削除', async () => {
+test('旧版の写真アップロード・サーバー認識は終了（410）', async () => {
   const t = await setup();
   try {
-    assert.equal((await t.call('POST', '/api/uploads', 'hello', 'text/plain')).status, 400);
-    assert.equal((await t.call('POST', '/api/uploads', 'notanimage', 'image/png')).status, 400);
     const img = fs.readFileSync(path.join(__dirname, 'fixtures', 'photo-lettuce.png'));
     const up = await t.call('POST', '/api/uploads', img, 'image/png');
-    assert.equal(up.status, 201);
-    assert.ok(fs.existsSync(path.join(t.dir, 'uploads', up.body.id)));
-    assert.equal((await t.call('DELETE', '/api/uploads/' + up.body.id)).body.deleted, true);
-    assert.equal((await t.call('DELETE', '/api/uploads/' + up.body.id)).status, 404);
-    assert.equal((await t.call('POST', '/api/uploads/..%2Fx.jpg/recognize')).status, 404);
-  } finally { t.close(); }
-});
-
-test('実画像の認識（macOS Vision）', { skip: process.platform !== 'darwin' }, async () => {
-  const t = await setup();
-  try {
-    const img = fs.readFileSync(path.join(__dirname, 'fixtures', 'label-two.jpg'));
-    const up = await t.call('POST', '/api/uploads', img, 'image/jpeg');
-    const r = await t.call('POST', `/api/uploads/${up.body.id}/recognize`);
-    assert.equal(r.status, 200, JSON.stringify(r.body));
-    const byName = Object.fromEntries(r.body.candidates.map((c) => [c.name, c]));
-    assert.equal(byName['牛乳'].expiryDate, '2026-12-10');
-    assert.equal(byName['牛乳'].expiryType, 'best');
-    assert.equal(byName['鶏むね肉'].expiryDate, '2026-12-08');
-    assert.equal(byName['鶏むね肉'].expiryType, 'consume');
-    assert.deepEqual(r.body.raw.barcodes.sort(), ['4902720152341', '4974502800122']);
+    assert.equal(up.status, 410);
+    assert.match(up.body.error, /再読み込み/);
+    assert.equal((await t.call('POST', '/api/uploads/123-abc.jpg/recognize')).status, 410);
+    assert.equal(fs.readdirSync(path.join(t.dir, 'uploads')).length, 0); // 写真はサーバーに保存されない
+    // 以前に登録した写真は引き続き表示できる
+    fs.writeFileSync(path.join(t.dir, 'uploads', '1-old.jpg'), img);
+    const res = await fetch(`${t.base()}/uploads/1-old.jpg`);
+    assert.equal(res.status, 200);
+    const st = await t.call('GET', '/api/status');
+    assert.equal(st.body.recognition.mode, 'device');
   } finally { t.close(); }
 });
 
@@ -283,7 +271,8 @@ test('スマホで読んだバーコードから候補を作る', async () => {
     await t.call('POST', '/api/items', { ...milk, barcode: '4902720152341' });
     const r = await t.call('POST', '/api/barcodes/candidates', { barcodes: [
       { value: '4902720152341', box: { x: 0.1, y: 0.2, w: 0.3, h: 0.1 } },
-      { value: '4902720152341' }, // 重複は1つに
+      { value: '4902720152341' }, // 位置の無いものは使わない
+      { value: '4902720152341', box: { x: 0.11, y: 0.2, w: 0.3, h: 0.1 } }, // 同じ位置の読み直しは1つに
       { value: 'bad code!' }, // 不正な値は無視
       { value: '4974502800122', box: { x: 0.6, y: 0.2, w: 0.3, h: 0.1 } },
     ] });

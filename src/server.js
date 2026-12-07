@@ -3,10 +3,8 @@
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
-const crypto = require('node:crypto');
-const { execFile } = require('node:child_process');
 const { openDb, createRepo, ValidationError } = require('./db');
-const { recognizeImage, ensureEngine, buildCandidates } = require('./recognize');
+const { buildCandidates } = require('./recognize');
 const { recommend } = require('./recipes');
 const { FOODS } = require('./foods');
 const dates = require('./dates');
@@ -18,8 +16,6 @@ const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.json': 'application/json', '.ico': 'image/x-icon',
 };
-const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/heic', 'image/heif', 'image/webp', 'image/gif', 'image/tiff'];
-const MAX_UPLOAD = 20 * 1024 * 1024;
 
 async function createApp({ dbPath, dataDir, dbUrl, dbAuthToken }) {
   const db = await openDb(dbUrl ? { url: dbUrl, authToken: dbAuthToken } : { path: dbPath });
@@ -62,21 +58,6 @@ async function createApp({ dbPath, dataDir, dbUrl, dbAuthToken }) {
     }
   };
 
-  /** アップロード画像を sips（macOS標準）で JPEG・最大2400pxに揃える。失敗したら元のまま */
-  const normalizeImage = (src, dest, type) =>
-    new Promise((resolve) => {
-      if (process.platform !== 'darwin') {
-        // macOS 以外（Vercel など）では変換できないので、そのまま保存する
-        fs.copyFileSync(src, dest);
-        return resolve(true);
-      }
-      execFile('sips', ['-s', 'format', 'jpeg', '-Z', '2400', src, '--out', dest], { timeout: 30000 }, (err) => {
-        if (!err && fs.existsSync(dest)) return resolve(true);
-        if (type === 'image/jpeg') { fs.copyFileSync(src, dest); return resolve(true); }
-        resolve(false);
-      });
-    });
-
   const uploadPath = (id) => {
     if (!/^[a-z0-9-]+\.jpg$/.test(id)) throw new ValidationError('画像の指定が正しくありません');
     const p = path.join(uploadDir, id);
@@ -106,64 +87,52 @@ async function createApp({ dbPath, dataDir, dbUrl, dbAuthToken }) {
     ['GET', /^\/api\/settings$/, () => repo.getSettings()],
     ['PUT', /^\/api\/settings$/, async (req) => repo.updateSettings(await readJson(req))],
     ['GET', /^\/api\/catalog$/, () => FOODS.map(({ name, image, storage, expiryType, days }) => ({ name, image, storage, expiryType, days }))],
-    ['GET', /^\/api\/status$/, async () => ({ today: dates.today(), recognition: await ensureEngine(), temporary: !!process.env.VERCEL && !process.env.TURSO_DATABASE_URL })],
-    ['POST', /^\/api\/uploads$/, async (req) => {
-      const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
-      if (!IMAGE_TYPES.includes(type)) throw new ValidationError('画像ファイル（JPEG・PNG・HEIC・WebP）を選んでください');
-      const buf = await readBody(req, MAX_UPLOAD);
-      if (buf.length === 0) throw new ValidationError('空のファイルです');
-      const id = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
-      const tmp = path.join(uploadDir, id + '.upload');
-      fs.writeFileSync(tmp, buf);
-      const ok = await normalizeImage(tmp, path.join(uploadDir, id + '.jpg'), type);
-      fs.rmSync(tmp, { force: true });
-      if (!ok) throw new ValidationError('この画像は読み込めませんでした（壊れているか、未対応の形式です）');
-      return { id: id + '.jpg', url: `/uploads/${id}.jpg` };
-    }, 201],
+    ['GET', /^\/api\/status$/, async () => ({ today: dates.today(), recognition: { ok: false, mode: 'device', reason: '写真はスマホの中で読み取ります' }, temporary: !!process.env.VERCEL && !process.env.TURSO_DATABASE_URL })],
+    // 旧版（Macで画像認識していた頃）の画面からの写真アップロード。今は写真をサーバーに送らない
+    ['POST', /^\/api\/uploads$/, () => { throw Object.assign(new Error('写真のアップロードは終了しました。画面を再読み込みしてください（写真はスマホの中で読み取ります）'), { status: 410 }); }],
     ['DELETE', /^\/api\/uploads\/([a-z0-9-]+\.jpg)$/, async (_r, m) => {
       const p = uploadPath(m[1]);
       if (await repo.photoInUse(m[1])) return { id: m[1], kept: true }; // 登録済み食材の写真は消さない
       fs.rmSync(p, { force: true });
       return { id: m[1], deleted: true };
     }],
-    ['POST', /^\/api\/uploads\/([a-z0-9-]+\.jpg)\/recognize$/, async (_r, m) =>
-    {
-      return enrich(await recognizeImage(uploadPath(m[1]), (code) => repo.barcodeName(code), dates.today()));
-    }],
-    // スマホのブラウザ内で読んだバーコード・文字から候補を作る（サーバーの画像認識が無い環境用）
+    ['POST', /^\/api\/uploads\/([a-z0-9-]+\.jpg)\/recognize$/, () => { throw Object.assign(new Error('サーバーでの画像認識は終了しました。画面を再読み込みしてください'), { status: 410 }); }],
+    // スマホのブラウザ内で読んだバーコード・文字から候補を作る（写真そのものは受け取らない）
     ['POST', /^\/api\/barcodes\/candidates$/, async (req) => {
       const body = await readJson(req);
-      const list = Array.isArray(body.barcodes) ? body.barcodes.slice(0, 20) : [];
+      const n = (v) => Math.min(1, Math.max(0, Number(v) || 0));
+      const box = (bx) => { bx = bx || {}; const x = n(bx.x), y = n(bx.y); return { x, y, w: Math.min(n(bx.w), 1 - x), h: Math.min(n(bx.h), 1 - y) }; };
+      const label = (v) => String(v || '').replace(/[^0-9A-Za-z_-]/g, '').slice(0, 20);
+      // 同じJANでも位置が違えば別の商品なので、値だけで重複を消さない（位置の重なりでまとめるのは buildCandidates）
       const barcodes = [];
-      for (const b of list) {
+      for (const b of Array.isArray(body.barcodes) ? body.barcodes.slice(0, 60) : []) {
         const value = String(b?.value || '');
-        if (!/^[0-9A-Za-z]{4,32}$/.test(value) || barcodes.some((x) => x.value === value)) continue;
-        const bx = b.box || {};
-        const n = (v) => Math.min(1, Math.max(0, Number(v) || 0));
-        barcodes.push({ value, box: { x: n(bx.x), y: n(bx.y), w: n(bx.w), h: n(bx.h) } });
+        if (!/^[0-9A-Za-z]{4,32}$/.test(value) || !b.box) continue; // 位置の無いものは対応付けできないので使わない
+        barcodes.push({ value, box: box(b.box), format: label(b.format), engine: label(b.engine) });
       }
       // スマホで読んだ文字（期限の日付・食材名を探す）
       const texts = [];
-      for (const t of Array.isArray(body.texts) ? body.texts.slice(0, 300) : []) {
+      for (const t of Array.isArray(body.texts) ? body.texts.slice(0, 400) : []) {
         const text = String(t?.text || '').slice(0, 200).trim();
         if (!text) continue;
-        const bx = t.box || {};
-        const n = (v) => Math.min(1, Math.max(0, Number(v) || 0));
-        texts.push({ text, confidence: n(t.confidence), box: { x: n(bx.x), y: n(bx.y), w: n(bx.w), h: n(bx.h) } });
+        texts.push({ text, confidence: n(t.confidence), box: box(t.box) });
       }
       const known = {};
-      for (const b of barcodes) known[b.value] = await repo.barcodeName(b.value);
+      for (const v of new Set(barcodes.map((b) => b.value))) known[v] = await repo.barcodeName(v);
       return enrich({
-        candidates: buildCandidates({ texts, barcodes, labels: [] }, (c) => known[c] || null, dates.today()),
-        raw: { texts: texts.map((t) => t.text), barcodes: barcodes.map((b) => b.value), labels: [] },
+        candidates: buildCandidates({ texts, barcodes }, (c) => known[c] || null, dates.today()),
+        raw: { texts: texts.map((t) => t.text), barcodes: [...new Set(barcodes.map((b) => b.value))] },
       });
     }],
   ];
 
   async function enrich(r) {
       // バーコードがあれば、ネットの商品データベースで名前と画像を調べる
+      // 同じJANの商品が複数あっても、問い合わせは1回だけ
+      const once = new Map();
       await Promise.all(r.candidates.filter((c) => c.barcode).map(async (c) => {
-        const p = await repo.products.lookup(c.barcode);
+        if (!once.has(c.barcode)) once.set(c.barcode, repo.products.lookup(c.barcode).catch(() => ({ found: false })));
+        const p = await once.get(c.barcode);
         if (p.found) {
           c.productImage = p.imageUrl;
           if (!c.name && p.name) {
@@ -223,7 +192,6 @@ if (require.main === module) {
   http.createServer(handler).listen(port, '127.0.0.1', () => {
     console.log(`もんすたーれいぞうこ: http://localhost:${port}`);
     console.log(`データ: ${process.env.TURSO_DATABASE_URL ? 'Turso（' + process.env.TURSO_DATABASE_URL + '）' : dbPath}`);
-    ensureEngine().then((r) => console.log(r.ok ? '画像認識: 使用可能（macOS Vision）' : '画像認識: 使用不可 - ' + r.reason));
   });
   });
 }

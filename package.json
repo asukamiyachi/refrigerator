@@ -8,9 +8,9 @@
   },
   "scripts": {
     "start": "node src/server.js",
-    "setup": "swiftc -O vision/vision.swift -o vision/vision",
     "test": "node --test test/",
-    "check": "node --check src/server.js && node --check src/db.js && node --check src/recognize.js && node --check public/app.js"
+    "check": "node --check src/server.js && node --check src/db.js && node --check src/recognize.js && node --check public/app.js && node --check public/scan-worker.js",
+    "bench": "node bench/run.js"
   },
   "dependencies": {
     "@libsql/client": "^0.18.0"
