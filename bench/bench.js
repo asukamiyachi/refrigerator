@@ -39,11 +39,13 @@ async function run(engine, set) {
   // ウォーム状態で測る：読み取り機能を先に読み込み、1枚空読みしておく
   const warmBlob = await fetch(`data/${set}/${truth[0].file}.jpg`).then((r) => r.blob());
   log(`${engine}: 準備中…`);
-  if (engine === 'new') { await Recognizer.warm(); await Recognizer.recognize(warmBlob); } else { await Legacy.getOcr(); await runLegacy(warmBlob); }
+  // new = Tesseract の読み取り（PR #1 時点）、app = アプリの既定（PaddleOCR）
+  const rec = (b) => Recognizer.recognize(b, engine === 'new' ? { engine: 'tesseract' } : {});
+  if (engine === 'legacy') { await Legacy.getOcr(); await runLegacy(warmBlob); } else { if (engine === 'new') await Recognizer.getOcr(); else await Recognizer.warm(); await rec(warmBlob); }
   const out = [];
   for (const t of truth) {
     const blob = await fetch(`data/${set}/${t.file}.jpg`).then((r) => r.blob());
-    const r = engine === 'new' ? await Recognizer.recognize(blob) : await runLegacy(blob);
+    const r = engine === 'legacy' ? await runLegacy(blob) : await rec(blob);
     out.push({ file: t.file, barcodes: r.barcodes, texts: r.texts, timings: r.timings });
     log(`${engine} ${t.file}: バーコード${r.barcodes.length} 文字${r.texts.length}行 ${r.timings.total}ms`);
   }
@@ -78,6 +80,7 @@ async function runPaddle(set, detSide = 960) {
   return out.length;
 }
 
+document.getElementById('run-app').onclick = () => run('app', 'eval');
 document.getElementById('run-paddle').onclick = () => runPaddle('eval');
 document.getElementById('gen-dev').onclick = () => generate('dev');
 document.getElementById('gen-eval').onclick = () => generate('eval');

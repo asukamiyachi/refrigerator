@@ -1,0 +1,5 @@
+PP-OCRv5_mobile_det / PP-OCRv5_mobile_rec (ONNX) — PaddlePaddle, Apache-2.0
+https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_onnx
+https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec_onnx
+onnxruntime-web 1.22.0 — Microsoft, MIT
+取得手順: fetch.sh

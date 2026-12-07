@@ -9,7 +9,7 @@
   "scripts": {
     "start": "node src/server.js",
     "test": "node --test test/",
-    "check": "node --check src/server.js && node --check src/db.js && node --check src/recognize.js && node --check public/app.js && node --check public/scan-worker.js",
+    "check": "node --check src/server.js && node --check src/db.js && node --check src/recognize.js && node --check public/app.js && node --check public/scan-worker.js && node --check public/ocr-worker.js && node --check public/paddle-ocr.js && node --check public/recognizer.js",
     "bench": "node bench/run.js"
   },
   "dependencies": {

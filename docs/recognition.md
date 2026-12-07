@@ -74,12 +74,12 @@
 | 技術 | 日本語 | 数字 | 初回の読み込み | ライセンス | 判断 |
 | --- | --- | --- | --- | --- | --- |
 | **Tesseract.js v7**（改修前から使用） | ○（jpn, best_int 2MB） | ○ | 約6MB（エンジン＋言語） | Apache-2.0 | 継続。使い方を改善 |
-| PaddleOCR（PP-OCRv5 mobile, ONNX Runtime Web） | ◎（1モデルで中・英・日） | ◎ | 実測：検出 5.1MB＋認識 16MB＋onnxruntime-web 約11MB | Apache-2.0 | ベンチで実測（下記）。アプリには未組み込み |
+| PaddleOCR（PP-OCRv5 mobile, ONNX Runtime Web） | ◎（1モデルで中・英・日） | ◎ | 実測：検出 5.1MB＋認識 16MB＋onnxruntime-web 約11MB | Apache-2.0 / MIT | **採用**（下記）。読み込めない端末では Tesseract に自動で切り替え |
 | WebGPU 系の軽量モデル | — | — | — | — | iOS Safari の対応が不安定なため見送り |
 
 #### PaddleOCR との比較（実測）
 
-`bench/paddle/`（ベンチ専用。モデルは `bench/paddle/fetch.sh` で取得し、git には入れない）で、
+`public/paddle-ocr.js`（モデルは `public/vendor/paddle/`、取得手順は同じ場所の `fetch.sh`）で、
 PP-OCRv5 mobile の検出（DB）と認識（CTC）をブラウザ内の onnxruntime-web（wasm, 1スレッド）で動かしました。
 後処理（二値化 → 連結成分 → 主軸で回した長方形 → unclip 1.5 → 高さ48で切り出し）は自前の最小実装です。
 **バーコードは改修後と同じ結果を使い、文字の読み取りだけを差し替え**、対応付け・採点も同じです。
@@ -110,8 +110,12 @@ PaddleOCR 側の調整は一切していません（開発用データも見て�
 - スマホ（特に iOS Safari）のメモリ・wasm の速度は未測定。Mac の 1 スレッドで約1.1秒なので、中位のスマホでは数倍かかる可能性がある。
 - 合成画像の文字はきれいな描画フォント。実物の印字（ドット文字・かすれ・曲面）での差は未確認。
 
-結論：**アプリへの組み込みは見送り、次の候補として有力**。組み込む前に、実機（Galaxy S25 ほか）で
-読み込み時間・メモリ・1枚の時間を測り、実物の写真で期限の誤読率を確かめる必要があります。
+結論：**アプリの文字読み取りを PaddleOCR に切り替えました**（`public/ocr-worker.js` で画面とは別スレッド）。
+- 検出の解像度は長辺 960（1600 は精度がわずかに上がるが約1.7倍遅い）。
+- PaddleOCR を使うときは、Tesseract 用のラベル切り出し・行の読み直しはしない（不要なため）。
+- モデルが読み込めない・Worker が落ちたなど失敗したら、その端末では以後 Tesseract（従来の処理）に切り替える。
+- アプリと同じ処理で測り直した結果（`bench/results/app-eval.json`）：期限一致 92.2%、対応付け 97.7%、誤った自動確定 0件、P50 1137ms / P95 2059ms（Mac Chrome）。
+- **実機（Galaxy S25 ほか）での時間・メモリ・初回ダウンロードは、まだ測っていません。**
 
 効果があった／なかった処理（開発用データで比較、`bench/results/report-dev.md`）
 

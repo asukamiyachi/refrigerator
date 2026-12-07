@@ -1,5 +1,5 @@
 #!/bin/sh
-# PaddleOCR 比較用のモデルと onnxruntime-web を取得する（ベンチ専用。git には入れない）
+# PaddleOCR（PP-OCRv5 mobile）のモデルと onnxruntime-web を取得し直す（public/vendor/paddle/ に置く）
 # PP-OCRv5 mobile（Apache-2.0）: https://huggingface.co/PaddlePaddle
 set -e
 cd "$(dirname "$0")"
@@ -18,3 +18,4 @@ npm pack onnxruntime-web@1.22.0 --silent >/dev/null
 tar xzf onnxruntime-web-1.22.0.tgz
 cp package/dist/ort.wasm.min.js package/dist/ort-wasm-simd-threaded.wasm package/dist/ort-wasm-simd-threaded.mjs .
 rm -rf package onnxruntime-web-1.22.0.tgz
+cd .. && rm -f det.yml rec.yml

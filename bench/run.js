@@ -18,6 +18,7 @@ const RUNS = [
   { label: 'After（改修後の読み取り＋改修後の対応付け）', engine: 'new', match: current },
   { label: '参考：改修前の読み取り＋改修後の対応付け', engine: 'legacy', match: current },
   // 文字読み取りだけ PaddleOCR（PP-OCRv5 mobile）に差し替えたもの。バーコードは After と同じ結果を使う
+  { label: 'アプリ既定（PaddleOCR を Worker で＋改修後の対応付け、実際のアプリと同じ処理）', engine: 'app', match: current, optional: true },
   { label: '比較：PaddleOCR（det 長辺960）＋改修後の対応付け', engine: 'paddle960', match: current, optional: true },
   { label: '比較：PaddleOCR（det 長辺1600）＋改修後の対応付け', engine: 'paddle1600', match: current, optional: true },
 ];

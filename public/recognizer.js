@@ -305,6 +305,43 @@
     return out;
   }
 
+  // ---- 文字の読み取り：PaddleOCR（PP-OCRv5 mobile）を Worker で。読み込めない端末では Tesseract に切り替える ----
+  const DET_SIDE = 960; // 文字を探す解像度（長辺）。1600 は少し精度が上がるが約1.7倍遅い（bench 実測）
+  let paddle = null, paddleBroken = false, paddleSeq = 0;
+  const paddleWait = new Map();
+  function getPaddle() {
+    if (paddleBroken) return null;
+    if (paddle) return paddle;
+    try {
+      paddle = new Worker('/ocr-worker.js');
+    } catch (e) { console.warn('Paddle worker', e); paddleBroken = true; return null; }
+    paddle.onmessage = (e) => { const w = paddleWait.get(e.data.id); if (w) { paddleWait.delete(e.data.id); w(e.data); } };
+    paddle.onerror = (e) => {
+      console.warn('Paddle worker error', e.message);
+      paddleBroken = true; paddle.terminate(); paddle = null;
+      for (const w of paddleWait.values()) w({ ok: false, error: 'worker error' });
+      paddleWait.clear();
+    };
+    return paddle;
+  }
+  function askPaddle(msg, transfer = []) {
+    const w = getPaddle();
+    if (!w) return Promise.resolve({ ok: false, error: 'unavailable' });
+    const id = ++paddleSeq;
+    return new Promise((resolve) => { paddleWait.set(id, resolve); w.postMessage({ ...msg, id }, transfer); });
+  }
+  async function readPaddle(full, timings) {
+    const bitmap = await createImageBitmap(full);
+    const r = await askPaddle({ bitmap, detSide: DET_SIDE }, [bitmap]);
+    if (!r.ok) {
+      // モデルが読み込めない・メモリ不足などは、この端末では以後 Tesseract を使う
+      paddleBroken = true; if (paddle) { paddle.terminate(); paddle = null; }
+      throw new Error(r.error || 'paddle failed');
+    }
+    Object.assign(timings, { ocr: r.timings.ocr, det: r.timings.det, rec: r.timings.rec, ocrLines: r.timings.lines, ocrEngine: 'paddle' });
+    return r.texts;
+  }
+
   async function readTexts(full, signal, timings) {
     const worker = await getOcr();
     check(signal);
@@ -384,13 +421,17 @@
       // バーコード（Worker）と文字（Tesseract の Worker）は別のスレッドなので並列に動かす
       const tb = now();
       const barcodeJob = scanBarcodes(full).then((r) => { timings.barcode = Math.round(now() - tb); return r; });
+      const usePaddle = opts.engine !== 'tesseract' && !paddleBroken && opts.ocr !== false;
+      const tesseract = () => readTexts(full, signal, timings).then((r) => { timings.ocrEngine = 'tesseract'; return r; });
       const textJob = opts.ocr === false ? Promise.resolve([])
-        : readTexts(full, signal, timings).catch((e) => { if (e instanceof Cancelled) throw e; console.warn('OCR', e); timings.ocrError = String(e.message || e); return []; });
+        : (usePaddle ? readPaddle(full, timings).catch((e) => { console.warn('Paddle → Tesseract', e); timings.paddleError = String(e.message || e); return tesseract(); }) : tesseract())
+          .catch((e) => { if (e instanceof Cancelled) throw e; console.warn('OCR', e); timings.ocrError = String(e.message || e); return []; });
       const [bc, firstTexts] = await Promise.all([barcodeJob, textJob]);
       check(signal);
       // バーコードの周りのラベルを、傾きと大きさを直して読み直す
       let texts = firstTexts;
-      if (opts.ocr !== false && opts.region !== false && bc.codes.length) {
+      // PaddleOCR は傾きや大きさに強く、読み直しは不要（bench 実測）。Tesseract のときだけ行う
+      if (timings.ocrEngine === 'tesseract' && opts.ocr !== false && opts.region !== false && bc.codes.length) {
         try { texts = texts.concat(await readRegions(full, bc.codes, firstTexts, signal, timings)); } catch (e) { if (e instanceof Cancelled) throw e; console.warn('region OCR', e); }
       }
       timings.total = Math.round(now() - t0);
@@ -403,8 +444,12 @@
   /** 撮影画面を開いたときに、読み取り機能を先に読み込んでおく */
   function warm() {
     try { getScanWorker().postMessage({ id: 0, image: new ImageData(1, 1), tiles: [] }); } catch { /* 無視 */ }
-    return getOcr().catch(() => {});
+    if (paddleBroken) return getOcr().catch(() => {});
+    return askPaddle({ warm: true }).then((r) => {
+      if (!r.ok) { paddleBroken = true; if (paddle) { paddle.terminate(); paddle = null; } return getOcr().catch(() => {}); }
+      return r;
+    });
   }
 
-  window.Recognizer = { recognize, warm, getOcr, Cancelled, LOW_END, SCAN_MAX, OCR_MAX, setPsm: (v) => { FIRST_PSM = String(v); } };
+  window.Recognizer = { recognize, warm, getOcr, Cancelled, engine: () => (paddleBroken ? 'tesseract' : 'paddle'), LOW_END, SCAN_MAX, OCR_MAX, setPsm: (v) => { FIRST_PSM = String(v); } };
 })();

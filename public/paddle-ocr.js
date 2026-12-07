@@ -1,9 +1,9 @@
-// PaddleOCR（PP-OCRv5 mobile）をブラウザ内で動かす比較用の実装（ベンチ専用。アプリ本体には入れていない）
+// PaddleOCR（PP-OCRv5 mobile）をスマホのブラウザ内で動かす（ocr-worker.js から使う。ベンチでも同じものを使う）
 // 文字の場所を探す det と、1行ずつ読む rec の2つのモデルを onnxruntime-web で動かす。
 // 出力は Recognizer と同じ { text, confidence, box(0〜1) } の形にして、同じ対応付け・採点にかけられるようにする。
 /* global ort */
 (function () {
-  const BASE = '/bench/paddle/';
+  const BASE = '/vendor/paddle/';
   const MEAN = [0.485, 0.456, 0.406];
   const STD = [0.229, 0.224, 0.225];
   let det, rec, dict, loadMs = null;
@@ -117,11 +117,12 @@
     return { text, confidence: cnt ? conf / cnt : 0 };
   }
 
-  /** 画像（Blob）を読み、{ texts, timings } を返す。detSide は det に入れる長辺の画素数 */
-  async function readTexts(blob, { detSide = 960 } = {}) {
+  /** 画像（Blob か ImageBitmap）を読み、{ texts, timings } を返す。detSide は det に入れる長辺の画素数 */
+  async function readTexts(src, { detSide = 960 } = {}) {
     await load();
     const t0 = performance.now();
-    const bmp = await createImageBitmap(blob);
+    const own = !(src instanceof ImageBitmap);
+    const bmp = own ? await createImageBitmap(src) : src;
     const W = bmp.width, H = bmp.height;
     const di = detInput(bmp, detSide);
     const t1 = performance.now();
@@ -139,9 +140,9 @@
       texts.push({ text, confidence, pass: 'paddle', box: { x: (b.cx - hw) / W, y: (b.cy - hh) / H, w: (2 * hw) / W, h: (2 * hh) / H } });
     }
     const t3 = performance.now();
-    bmp.close();
+    if (own) bmp.close();
     return { texts, timings: { prep: Math.round(t1 - t0), det: Math.round(t2 - t1), rec: Math.round(t3 - t2), lines: bx.length, ocr: Math.round(t3 - t0) } };
   }
 
-  window.Paddle = { load, readTexts };
+  self.Paddle = { load, readTexts };
 })();
