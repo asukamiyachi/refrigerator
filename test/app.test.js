@@ -276,3 +276,19 @@ test('バーコードから商品画像を調べる（通信部分は差し替�
     t.close();
   }
 });
+
+test('スマホで読んだバーコードから候補を作る', async () => {
+  const t = await setup();
+  try {
+    await t.call('POST', '/api/items', { ...milk, barcode: '4902720152341' });
+    const r = await t.call('POST', '/api/barcodes/candidates', { barcodes: [
+      { value: '4902720152341', box: { x: 0.1, y: 0.2, w: 0.3, h: 0.1 } },
+      { value: '4902720152341' }, // 重複は1つに
+      { value: 'bad code!' }, // 不正な値は無視
+      { value: '4974502800122', box: { x: 0.6, y: 0.2, w: 0.3, h: 0.1 } },
+    ] });
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.body.candidates.map((c) => [c.barcode, c.name]), [['4902720152341', '牛乳'], ['4974502800122', '']]);
+    assert.equal(r.body.candidates[0].storage, 'fridge');
+  } finally { t.close(); }
+});

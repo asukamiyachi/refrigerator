@@ -17,6 +17,7 @@ let availability = null;
 function ensureEngine() {
   if (availability) return availability;
   availability = new Promise((resolve) => {
+    if (process.env.DISABLE_VISION) return resolve({ ok: false, reason: '画像認識をオフにしています' });
     if (process.platform !== 'darwin') return resolve({ ok: false, reason: 'macOS以外では画像認識に対応していません' });
     if (fs.existsSync(BIN) && fs.statSync(BIN).mtimeMs >= fs.statSync(SRC).mtimeMs) return resolve({ ok: true });
     execFile('swiftc', ['-O', SRC, '-o', BIN], { timeout: 180000 }, (err, _o, stderr) => {

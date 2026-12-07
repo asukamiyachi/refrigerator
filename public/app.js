@@ -312,74 +312,165 @@ function drawCapture() {
   const cur = photos[cap.current];
   const rec = engine?.recognition || { ok: false };
   const busy = photos.some((p) => p.state === 'recognizing' || p.state === 'uploading');
-  const recognizedCount = photos.filter((p) => p.state === 'done').length;
+  const ready = photos.filter((p) => p.state === 'ready').length;
+  const found = photos.filter((p) => p.state === 'done').reduce((n, p) => n + p.candidates.length, 0);
+  const hasReview = found || cap.review?.length;
 
-  let viewer;
+  let stage;
   if (!cur) {
-    viewer = `<div class="viewer-empty"><img src="/img/mon-camera-big.png" alt=""><p>ラベルの写真を選んでね</p></div>`;
+    stage = `<button class="stage-empty" data-action="cap-shoot">
+        <span class="stage-glow"></span>
+        <img src="/img/mon-camera-big.png" alt="" class="bobbing">
+        <b>ラベルを撮ろう</b>
+        <small>バーコードから自動で登録</small>
+      </button>`;
   } else if (cur.state === 'uploading') {
-    viewer = `<div class="viewer-empty" role="status"><img src="/img/mon-camera-big.png" alt="" class="bobbing"><p>アップロード中…</p></div>`;
+    stage = `<div class="stage-empty" role="status"><img src="/img/mon-camera-big.png" alt="" class="bobbing"><b>アップロード中…</b></div>`;
   } else {
-    const boxes = (cur.candidates || []).filter((c) => c.box).map((c) => {
+    const boxes = (cur.candidates || []).filter((c) => c.box).map((c, k) => {
       const b = c.box;
-      return `<div class="det-box ${c.status === 'auto' ? '' : 'check'}" style="left:${b.x * 100}%;top:${b.y * 100}%;width:${Math.max(b.w * 100, 4)}%;height:${Math.max(b.h * 100, 3)}%"><span class="det-label">${esc(c.name || (c.barcode ? 'バーコード' : '日付'))}${c.barcode ? ' ' + esc(c.barcode) : ''}</span></div>`;
+      return `<div class="det-box ${c.status === 'auto' ? '' : 'check'}" style="--k:${k};left:${b.x * 100}%;top:${b.y * 100}%;width:${Math.max(b.w * 100, 4)}%;height:${Math.max(b.h * 100, 3)}%"><span class="det-label">${esc(c.name || (c.barcode ? 'バーコード' : '日付'))}</span></div>`;
     }).join('');
-    viewer = `<div class="photo-wrap"><img src="${esc(cur.url)}" alt="選んだ写真 ${cap.current + 1}枚目">${boxes}</div>`;
+    stage = `<div class="photo-wrap ${cur.state === 'recognizing' ? 'scanning' : ''}"><img src="${esc(cur.url)}" alt="選んだ写真 ${cap.current + 1}枚目">${boxes}<span class="scanline"></span></div>`;
   }
 
-  const stateText = { uploading: 'アップ中…', ready: '未読み取り', recognizing: '読み取り中…', done: '読み取り済み', error: '失敗' };
+  const dot = { uploading: 'wait', ready: '', recognizing: 'wait', done: 'ok', error: 'ng' };
   const thumbs = photos.map((p, i) => `
-    <div style="position:relative;flex:none">
-      <button class="thumb" data-action="cap-select" data-i="${i}" aria-pressed="${i === cap.current}" aria-label="${i + 1}枚目を表示（${stateText[p.state] || ''}）">
-        ${p.url ? `<img src="${esc(p.url)}" alt="">` : ''}<span class="thumb-state">${stateText[p.state] || ''}${p.state === 'done' ? ` ${p.candidates.length}件` : ''}</span>
+    <div class="thumb-cell">
+      <button class="thumb" data-action="cap-select" data-i="${i}" aria-pressed="${i === cap.current}" aria-label="${i + 1}枚目">
+        ${p.url ? `<img src="${esc(p.url)}" alt="">` : ''}
+        ${p.state === 'done' ? `<span class="thumb-n">${p.candidates.length}</span>` : `<span class="thumb-dot ${dot[p.state] || ''}"></span>`}
       </button>
-      <button class="thumb-del" data-action="cap-remove" data-i="${i}" aria-label="${i + 1}枚目の写真を削除">${ICON.close}</button>
+      <button class="thumb-del" data-action="cap-remove" data-i="${i}" aria-label="${i + 1}枚目を削除">${ICON.close}</button>
     </div>`).join('');
 
-  let status = '';
-  if (!rec.ok) status = `<div class="note-chip" role="note">${ICON.info}写真の読み取りはこの環境では使えません。手入力で登録できます</div>`;
-  else if (cur?.state === 'error') status = `<div class="error-box" role="alert" style="margin-top:10px"><img src="/img/mon-red.png" alt=""><div>${esc(cur.error)}</div></div>`;
-  else if (cur?.state === 'done' && cur.candidates.length === 0) status = `<div class="error-box" role="status" style="margin-top:10px;background:#fff2dc;color:#8a4a00"><img src="/img/mon-yellow.png" alt=""><div>この写真からは食材名・バーコード・日付を見つけられませんでした。<br><small>ラベルが大きく写るように撮った写真を使うか、手入力してください。</small></div></div>`;
+  let note = '';
+  if (cur?.state === 'error') note = `<p class="cap-note ng">${ICON.warn}${esc(cur.error)}</p>`;
+  else if (cur?.state === 'done' && !cur.candidates.length) note = `<p class="cap-note">${ICON.warn}バーコードが見つからなかった…大きく撮るか手入力してね</p>`;
+
+  let main;
+  if (busy) main = `<button class="cap-main" disabled><span class="spinner"></span>読み取り中</button>`;
+  else if (ready && rec.ok) main = `<button class="cap-main" data-action="cap-recognize">${ICON.barcode}${ready}枚を読み取る</button>`;
+  else if (hasReview) main = `<button class="cap-main purple" data-action="cap-review">確認へ<b>${found || cap.review.length}</b>${ICON.chev}</button>`;
+  else main = `<button class="cap-main" data-action="cap-shoot">${ICON.camera}写真を撮る</button>`;
 
   $main.innerHTML = `
-    <div class="back-row">
-      <a class="back-btn" href="#/home">${ICON.back.replace('<svg', '<svg width="18" height="18" style="fill:none;stroke:currentColor;stroke-width:3"')}戻る</a>
-      <h1 class="page-title"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" style="fill:none;stroke:var(--teal);stroke-width:2.2"><path d="M4 8.5h3l1.8-2.5h6.4L17 8.5h3v11H4z"/><circle cx="12" cy="13.5" r="3.4"/></svg>登録</h1>
+    <div class="cap-head">
+      <h1 class="page-title">撮影</h1>
+      ${photos.length ? `<button class="text-btn" data-action="cap-clear">クリア</button>` : ''}
     </div>
-        <div class="capture-cols">
-      <div>
-        <div class="viewer" id="viewer" aria-live="polite">
-          <span class="corner c1"></span><span class="corner c2"></span><span class="corner c3"></span><span class="corner c4"></span>
-          ${viewer}
-          ${rec.ok ? `<div class="viewer-note">${ICON.barcode}バーコードと期限を自動で読み取り</div>` : ''}
-        </div>
-        ${status}
+    <div class="capture-cols">
+      <div class="stage" id="viewer" aria-live="polite">
+        <span class="corner c1"></span><span class="corner c2"></span><span class="corner c3"></span><span class="corner c4"></span>
+        ${stage}
       </div>
-      <div>
-        <div class="section-head" style="margin-top:14px">
-          <h2 class="block-title">写真 ${photos.length}</h2>
+      <div class="cap-side">
+        ${note}
+        <div class="thumbs">${thumbs}
+          ${photos.length ? `<button class="thumb add" data-action="cap-shoot" aria-label="写真を追加">＋</button>` : ''}
         </div>
-        ${photos.length ? `<div class="thumbs">${thumbs}</div>` : ''}
-        <input type="file" id="file-input" accept="image/*" multiple hidden>
-        <div class="capture-controls">
-          <button class="tool-btn" data-action="cap-pick">${ICON.gallery}写真</button>
-          <button class="tool-btn" data-action="manual-add">${ICON.pencil}手入力</button>
-          <button class="shutter" data-action="cap-pick" aria-label="写真を選ぶ（カメラ撮影は未対応のため画像ファイルを選びます）">${ICON.camera}</button>
-          <button class="tool-btn extra" data-action="cap-clear" ${photos.length ? '' : 'disabled'}>${ICON.trash}クリア</button>
-        </div>
-        <div class="bottom-actions">
-          <button class="btn btn-primary" data-action="cap-recognize" ${!photos.length || busy || !rec.ok ? 'disabled' : ''}>${busy ? '<span class="spinner"></span>読み取り中…' : '読み取る'}</button>
-          <button class="btn btn-outline-purple" data-action="cap-review" ${recognizedCount || cap.review?.length ? '' : 'disabled'}>結果${ICON.chev}</button>
+        <input type="file" id="file-input" accept="image/*" multiple hidden><input type="file" id="cam-input" accept="image/*" capture="environment" hidden>
+        <div class="cap-bar">
+          <button class="round-btn" data-action="manual-add" aria-label="手入力">${ICON.pencil}<span>手入力</span></button>
+          ${main}
+          <button class="round-btn" data-action="cap-pick" aria-label="写真を追加">${ICON.gallery}<span>追加</span></button>
         </div>
       </div>
     </div>`;
 
-  const input = document.getElementById('file-input');
-  input.addEventListener('change', () => { addFiles([...input.files]); input.value = ''; });
+  for (const id of ['file-input', 'cam-input']) {
+    const input = document.getElementById(id);
+    input.addEventListener('change', () => { addFiles([...input.files]); input.value = ''; });
+  }
   const v = document.getElementById('viewer');
   v.addEventListener('dragover', (e) => { e.preventDefault(); v.classList.add('dragover'); });
   v.addEventListener('dragleave', () => v.classList.remove('dragover'));
   v.addEventListener('drop', (e) => { e.preventDefault(); v.classList.remove('dragover'); addFiles([...e.dataTransfer.files]); });
+}
+
+// ============ スマホ内でのバーコード読み取り（サーバーの画像認識が無い環境用） ============
+const localFiles = new Map(); // id → File（元の解像度で読むため。画面更新で消えたら縮小画像で読む）
+let zxingLoad = null;
+function loadZxing() {
+  if (window.ZXing) return Promise.resolve(window.ZXing);
+  zxingLoad ||= new Promise((ok, ng) => {
+    const s = document.createElement('script');
+    s.src = '/vendor/zxing.min.js';
+    s.onload = () => ok(window.ZXing);
+    s.onerror = () => { zxingLoad = null; ng(new Error('読み取り機能を読み込めませんでした')); };
+    document.head.appendChild(s);
+  });
+  return zxingLoad;
+}
+async function loadBitmap(src) {
+  if (src instanceof Blob && window.createImageBitmap) {
+    try { return await createImageBitmap(src, { imageOrientation: 'from-image' }); } catch { /* 下で読む */ }
+  }
+  const img = new Image();
+  img.src = src instanceof Blob ? URL.createObjectURL(src) : src;
+  await img.decode();
+  return img;
+}
+function toCanvas(img, max) {
+  const w0 = img.naturalWidth || img.width, h0 = img.naturalHeight || img.height;
+  const k = Math.min(1, max / Math.max(w0, h0));
+  const c = document.createElement('canvas');
+  c.width = Math.round(w0 * k); c.height = Math.round(h0 * k);
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  return c;
+}
+/** 写真を端末内で縮小して保存用の画像にする */
+async function makeLocalPhoto(file) {
+  const c = toCanvas(await loadBitmap(file), 900);
+  return c.toDataURL('image/jpeg', 0.72);
+}
+/** 写真の中のバーコードをすべて探す → [{value, box}]（boxは0〜1の比率） */
+async function scanBarcodes(src) {
+  const canvas = toCanvas(await loadBitmap(src), 1800);
+  const W = canvas.width, H = canvas.height;
+  const found = new Map();
+  const add = (value, x, y, w, h) => {
+    if (!value || found.has(value)) return;
+    found.set(value, { value, box: { x: Math.max(0, x / W), y: Math.max(0, y / H), w: Math.min(1, w / W), h: Math.min(1, h / H) } });
+  };
+  // 1) 端末の機能（Android Chrome など）
+  if ('BarcodeDetector' in window) {
+    try {
+      const det = new window.BarcodeDetector({ formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128'] });
+      for (const r of await det.detect(canvas)) { const b = r.boundingBox; add(r.rawValue, b.x, b.y, b.width, b.height); }
+      if (found.size) return [...found.values()];
+    } catch { /* ZXing で読む */ }
+  }
+  // 2) ZXing（iPhone など）。全体＋重なりのある区画ごとに読み、複数のバーコードを拾う
+  const Z = await loadZxing();
+  const reader = new Z.MultiFormatReader();
+  const hints = new Map();
+  hints.set(Z.DecodeHintType.POSSIBLE_FORMATS, [Z.BarcodeFormat.EAN_13, Z.BarcodeFormat.EAN_8, Z.BarcodeFormat.UPC_A, Z.BarcodeFormat.UPC_E, Z.BarcodeFormat.CODE_128]);
+  hints.set(Z.DecodeHintType.TRY_HARDER, true);
+  reader.setHints(hints);
+  const regions = [[0, 0, 1, 1], [0, 0, 1, .55], [0, .45, 1, .55], [0, 0, .6, .6], [.4, 0, .6, .6], [0, .4, .6, .6], [.4, .4, .6, .6], [0, .3, 1, .4]];
+  for (const [rx, ry, rw, rh] of regions) {
+    const sx = Math.round(rx * W), sy = Math.round(ry * H), sw = Math.round(rw * W), sh = Math.round(rh * H);
+    const sub = document.createElement('canvas');
+    sub.width = sw; sub.height = sh;
+    sub.getContext('2d').drawImage(canvas, sx, sy, sw, sh, 0, 0, sw, sh);
+    try {
+      const r = reader.decode(new Z.BinaryBitmap(new Z.HybridBinarizer(new Z.HTMLCanvasElementLuminanceSource(sub))));
+      const pts = r.getResultPoints() || [];
+      const xs = pts.map((p) => p.getX()), ys = pts.map((p) => p.getY());
+      const x0 = Math.min(...xs), x1 = Math.max(...xs), yc = ys.reduce((a, b) => a + b, 0) / (ys.length || 1);
+      const bw = Math.max(x1 - x0, sw * .1);
+      add(r.getText(), sx + x0, sy + yc - bw * .3, bw, bw * .6);
+    } catch { /* この区画には無い */ }
+    reader.reset();
+    await new Promise((r) => setTimeout(r, 0)); // 画面を固めない
+  }
+  return [...found.values()];
+}
+async function recognizeLocal(p) {
+  const barcodes = await scanBarcodes(localFiles.get(p.id) || p.url);
+  if (!barcodes.length) return { candidates: [], raw: { texts: [], barcodes: [], labels: [] } };
+  return api('POST', '/api/barcodes/candidates', { barcodes });
 }
 
 async function addFiles(files) {
@@ -392,24 +483,34 @@ async function addFiles(files) {
     cap.current = cap.photos.length - 1;
     drawCapture();
     try {
-      const r = await api('POST', '/api/uploads', f.type ? f : new File([f], f.name, { type: 'image/heic' }), true);
-      Object.assign(p, { id: r.id, url: r.url, state: 'ready' });
+      if (engine?.recognition?.ok) {
+        const r = await api('POST', '/api/uploads', f.type ? f : new File([f], f.name, { type: 'image/heic' }), true);
+        Object.assign(p, { id: r.id, url: r.url, state: 'ready' });
+      } else {
+        // スマホ：写真はサーバーに送らず、端末の中で読む
+        const id = `local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        localFiles.set(id, f);
+        Object.assign(p, { id, local: true, url: await makeLocalPhoto(f), state: 'ready' });
+      }
     } catch (e) {
       cap.photos.splice(cap.photos.indexOf(p), 1);
       toast(`${f.name}：${e.message}`, true);
     }
-    saveCap();
+    try { saveCap(); } catch { toast('写真が多すぎます。いくつか消してください', true); }
     if (location.hash.startsWith('#/capture')) drawCapture();
   }
+  if (imgs.length && cap.photos.some((p) => p.state === 'ready')) actions['cap-recognize']({ auto: true });
 }
 
 actions['cap-pick'] = () => document.getElementById('file-input').click();
+actions['cap-shoot'] = () => document.getElementById('cam-input').click();
 actions['cap-select'] = (el) => { cap.current = Number(el.dataset.i); saveCap(); drawCapture(); };
 actions['cap-remove'] = async (el) => {
   const i = Number(el.dataset.i);
   const p = cap.photos[i];
   if (!p) return;
-  if (p.id) await api('DELETE', `/api/uploads/${p.id}`).catch(() => {});
+  if (p.id && !p.local) await api('DELETE', `/api/uploads/${p.id}`).catch(() => {});
+  localFiles.delete(p.id);
   cap.photos.splice(i, 1);
   if (cap.review) cap.review = cap.review.filter((r) => r.photo !== p.id || r.source === 'manual');
   saveCap();
@@ -418,21 +519,23 @@ actions['cap-remove'] = async (el) => {
 };
 actions['cap-clear'] = async () => {
   if (!(await confirmBox('選んだ写真をすべて削除しますか？', '認識結果の確認中の内容も消えます（登録済みの食材は消えません）。', '全部消す'))) return;
-  await Promise.all(cap.photos.filter((p) => p.id).map((p) => api('DELETE', `/api/uploads/${p.id}`).catch(() => {})));
+  localFiles.clear();
+  await Promise.all(cap.photos.filter((p) => p.id && !p.local).map((p) => api('DELETE', `/api/uploads/${p.id}`).catch(() => {})));
   cap.photos = [];
   cap.review = null;
   saveCap();
   drawCapture();
 };
 
-actions['cap-recognize'] = async () => {
+actions['cap-recognize'] = async (opt = {}) => {
+  const auto = opt.auto === true;
   const targets = cap.photos.filter((p) => p.id && p.state !== 'done');
   const list = targets.length ? targets : cap.photos.filter((p) => p.id); // 全部済みなら読み直し
   for (const p of list) p.state = 'recognizing';
   drawCapture();
   for (const p of list) {
     try {
-      const r = await api('POST', `/api/uploads/${p.id}/recognize`);
+      const r = p.local ? await recognizeLocal(p) : await api('POST', `/api/uploads/${p.id}/recognize`);
       Object.assign(p, { state: 'done', candidates: r.candidates, raw: r.raw, error: null });
     } catch (e) {
       Object.assign(p, { state: 'error', error: `読み取りに失敗しました：${e.message}`, candidates: [] });
@@ -443,7 +546,9 @@ actions['cap-recognize'] = async () => {
   }
   buildReview();
   const n = cap.review.length;
-  toast(n ? `${n}件の候補が見つかりました` : '食材を見つけられませんでした', !n);
+  if (!location.hash.startsWith('#/capture')) return;
+  if (auto) { if (n) toast(`${n}品 見つかったよ`); return; }
+  toast(n ? `${n}品 見つかったよ` : 'バーコードが見つからなかった…', !n);
   if (n) location.hash = '#/review';
 };
 
@@ -509,30 +614,33 @@ function drawReview(errors = {}) {
       r.dateEvidence ? `日付の根拠：「${r.dateEvidence}」` : '',
       r.source === 'photo' ? `写真${r.photoIndex + 1}枚目より` : '',
     ].filter(Boolean).join(' ／ ');
+    const short = [];
+    if (err) short.push(err.message);
+    if (!r.name) short.push('名前を入れてね');
+    if (!r.expiryDate) short.push('期限を入れてね');
+    else if (past) short.push('期限が過ぎてるかも');
+    if ((r.warnings || []).some((w) => w.includes('以前「'))) short.push(r.warnings.find((w) => w.includes('以前「')).replace(/^このバーコードは/, ''));
+    const thumb = r.productImage ? `<img src="${esc(r.productImage)}" alt="" referrerpolicy="no-referrer" onerror="this.src='/img/food-generic.png'">`
+      : img ? `<img src="/img/${esc(img)}" alt="">` : '<img src="/img/food-generic.png" alt="">';
+    const quick = [[3, '3日'], [7, '1週間'], [30, '1か月']].map(([d, l]) => `<button type="button" class="qchip" data-action="rev-date" data-i="${i}" data-d="${d}">${l}</button>`).join('');
     return `
-    <article class="card cand ${r.status === 'check' && r.source !== 'manual' ? 'check' : ''} ${err ? 'has-error' : ''}" aria-label="${i + 1}件目 ${esc(r.name || '名前未入力')}">
-      ${r.productImage ? `<img class="cand-img product-img" src="${esc(r.productImage)}" alt="商品画像" referrerpolicy="no-referrer">` : img ? `<img class="cand-img" src="/img/${esc(img)}" alt="">` : r.photoUrl ? `<img class="cand-img photo" src="${esc(r.photoUrl)}" alt="元の写真">` : '<img class="cand-img" src="/img/food-generic.png" alt="">'}
-      <div>
-        <div class="cand-top">${chip}${r.barcode ? `<span class="evidence" style="margin:0">${ICON.barcode} バーコード：${esc(r.barcode)}</span>` : ''}</div>
-        <div class="field-grid">
-          <label class="field wide"><span>食材名</span>
-            <input class="input name" list="food-names" data-k="name" data-i="${i}" value="${esc(r.name)}" maxlength="40" placeholder="例：牛乳" ${err?.field === 'name' ? 'aria-invalid="true"' : ''} required></label>
-          <label class="field"><span>期限の種類</span>
-            <select class="select" data-k="expiryType" data-i="${i}">
-              <option value="best" ${r.expiryType === 'best' ? 'selected' : ''}>賞味期限</option>
-              <option value="consume" ${r.expiryType === 'consume' ? 'selected' : ''}>消費期限</option></select></label>
-          <label class="field"><span>期限の日付</span>
-            <input class="input" type="date" data-k="expiryDate" data-i="${i}" value="${esc(r.expiryDate)}" ${err?.field === 'expiryDate' || past ? 'aria-invalid="true"' : ''} required></label>
-          <label class="field"><span>保存場所</span>
-            <select class="select" data-k="storage" data-i="${i}">
-              ${['fridge', 'freezer', 'pantry'].map((s) => `<option value="${s}" ${r.storage === s ? 'selected' : ''}>${STORAGE_LABEL[s]}</option>`).join('')}</select></label>
-          <label class="field"><span>数量（任意）</span>
-            <input class="input" data-k="quantity" data-i="${i}" value="${esc(r.quantity)}" maxlength="30" placeholder="例：1本"></label>
-        </div>
-        ${ev ? `<p class="evidence">${esc(ev)}</p>` : ''}
-        ${warns.length || err ? `<ul class="warn-list">${err ? `<li class="err">${ICON.warn}${esc(err.message)}</li>` : ''}${warns.map((w) => `<li class="${w.startsWith('日付が過去') ? 'err' : ''}">${ICON.warn}${esc(w)}</li>`).join('')}</ul>` : ''}
+    <article class="rcard ${short.length ? 'need' : 'ok'}" style="--i:${i}" aria-label="${i + 1}件目 ${esc(r.name || '名前未入力')}">
+      <div class="rcard-top">
+        <span class="rcard-img tone-${r.storage}">${thumb}</span>
+        <input class="rname" list="food-names" data-k="name" data-i="${i}" value="${esc(r.name)}" maxlength="40" placeholder="食材の名前" aria-label="食材名" ${err?.field === 'name' || !r.name ? 'aria-invalid="true"' : ''}>
+        <button class="rdel" data-action="rev-remove" data-i="${i}" aria-label="外す">${ICON.close}</button>
       </div>
-      <button class="btn btn-sm btn-danger-outline cand-remove" data-action="rev-remove" data-i="${i}">${ICON.trash}外す</button>
+      <div class="rrow">
+        <select class="rsel" data-k="expiryType" data-i="${i}" aria-label="期限の種類">
+          <option value="best" ${r.expiryType === 'best' ? 'selected' : ''}>賞味</option>
+          <option value="consume" ${r.expiryType === 'consume' ? 'selected' : ''}>消費</option></select>
+        <input class="rdate" type="date" data-k="expiryDate" data-i="${i}" value="${esc(r.expiryDate)}" aria-label="期限の日付" ${err?.field === 'expiryDate' || past || !r.expiryDate ? 'aria-invalid="true"' : ''}>
+      </div>
+      <div class="rrow">
+        <div class="qchips">${quick}</div>
+        <div class="seg" role="group" aria-label="保存場所">${['fridge', 'freezer', 'pantry'].map((st) => `<button type="button" data-action="rev-set" data-i="${i}" data-k="storage" data-v="${st}" aria-pressed="${r.storage === st}">${STORAGE_LABEL[st]}</button>`).join('')}</div>
+      </div>
+      ${short.length ? `<p class="rwarn">${ICON.warn}${esc(short.join('・'))}</p>` : ''}
     </article>`;
   }).join('');
 
@@ -540,17 +648,12 @@ function drawReview(errors = {}) {
     <div class="page-title-row">
       <a class="icon-back" href="#/capture" aria-label="一括登録に戻る">${ICON.back}</a>
       <h1 class="page-title">確認</h1>
-      <span class="count-pill">${rows.length}件</span>
+      <span class="count-pill">${rows.length}品</span>
     </div>
-    <div class="speech"><img src="/img/mon-camera-big.png" alt=""><p>違ったら直してね</p></div>
     <datalist id="food-names">${(catalog || []).map((c) => `<option value="${esc(c.name)}">`).join('')}</datalist>
-    ${rows.length ? `<div class="cand-list">${list}</div>` : `<div class="card empty"><img src="/img/mon-yellow.png" alt=""><p>確認する食材がありません。<br>写真を読み取るか、手入力で追加してください。</p></div>`}
-    <button class="btn btn-outline btn-block" data-action="rev-add" style="margin-top:4px">${ICON.pencil}追加</button>
-    ${rawPhotos.length ? `<details class="raw-text" style="margin-top:12px"><summary>写真から読み取った文字をすべて見る（${rawPhotos.length}枚）</summary>
-      ${rawPhotos.map((p) => `<pre>【写真${cap.photos.indexOf(p) + 1}】${p.raw.barcodes.length ? `\nバーコード：${esc(p.raw.barcodes.join('、'))}` : ''}\n${esc(p.raw.texts.join(' / ') || '（文字は見つかりませんでした）')}${p.raw.labels.length ? `\n画像分類：${esc(p.raw.labels.map((l) => `${l.label} ${Math.round(l.confidence * 100)}%`).join('、'))}` : ''}</pre>`).join('')}
-      <p class="fixed-note">※ 商品名はバーコードだけでは分かりません（商品データベースを使っていないため）。一度登録したバーコードは名前を覚えて、次回から自動で入ります。</p></details>` : ''}
+    ${rows.length ? `<div class="rlist">${list}</div>` : `<div class="card empty"><img src="/img/mon-yellow.png" alt=""><p>確認する食材がありません。<br>写真を読み取るか、手入力で追加してください。</p></div>`}
+    <button class="radd" data-action="rev-add">＋ 手で追加</button>
     <div class="card review-footer">
-      <img src="/img/mon-purple.png" alt="">
       <span class="cnt"><b>${rows.length}</b>品</span>
       <button class="btn btn-primary" data-action="rev-submit" ${rows.length ? '' : 'disabled'}>登録する${ICON.chev}</button>
     </div>`;
@@ -583,6 +686,18 @@ actions['rev-add'] = () => {
   const inputs = $main.querySelectorAll('input.name');
   inputs[inputs.length - 1]?.focus();
 };
+actions['rev-set'] = (el) => {
+  const r = cap.review[Number(el.dataset.i)];
+  r[el.dataset.k] = el.dataset.v;
+  if (el.dataset.k === 'storage') r.touchedStorage = true;
+  saveCap(); drawReview();
+};
+actions['rev-date'] = (el) => {
+  const r = cap.review[Number(el.dataset.i)];
+  const d = new Date(TODAY + 'T00:00:00'); d.setDate(d.getDate() + Number(el.dataset.d));
+  r.expiryDate = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  saveCap(); drawReview();
+};
 actions['rev-remove'] = (el) => {
   cap.review.splice(Number(el.dataset.i), 1);
   saveCap();
@@ -607,7 +722,7 @@ actions['rev-submit'] = async (el) => {
   el.disabled = true;
   el.innerHTML = '<span class="spinner"></span>登録中…';
   try {
-    const items = rows.map((r) => ({ name: r.name, quantity: r.quantity, storage: r.storage, location: r.location, expiryType: r.expiryType, expiryDate: r.expiryDate, barcode: r.barcode, note: '', photo: r.photo || '' }));
+    const items = rows.map((r) => ({ name: r.name, quantity: r.quantity, storage: r.storage, location: r.location, expiryType: r.expiryType, expiryDate: r.expiryDate, barcode: r.barcode, note: '', photo: r.photo && !String(r.photo).startsWith('local-') ? r.photo : '' }));
     const created = await api('POST', '/api/items/bulk', { items });
     cap.photos = [];
     cap.review = null;
@@ -856,41 +971,25 @@ async function renderSettings(_p, alive) {
   const act = { used: ['使い切り', 'u-used'], discarded: ['廃棄', 'u-discarded'], restored: ['在庫に戻す', 'u-soon'] };
   $main.innerHTML = `
     <h1 class="page-title" style="margin:8px 0 12px">設定</h1>
-    <form class="card settings-card" id="settings-form">
-      <h2>期限注意の日数</h2>
-      <p>期限まで何日以内の食材を「期限注意」として数えるかを決めます（ホームの件数・在庫の絞り込みに反映）。</p>
-      <label class="field" style="max-width:220px;margin-top:8px"><span>日数（2〜14日）</span>
-        <input class="input" type="number" name="soonDays" min="2" max="14" step="1" value="${s.soonDays}" required></label>
-      <p class="form-error" id="settings-err" role="alert"></p>
-      <button class="btn btn-primary" type="submit">保存する</button>
-    </form>
-    <section class="card settings-card">
-      <h2>画像認識の状態</h2>
-      ${st.recognition.ok
-        ? '<p class="ok-text">使用可能（macOS の Vision フレームワーク）</p><p>文字（日本語・英語）・バーコード（JAN/EAN など）・写真の分類を、このMacの中だけで処理します。外部サービスへの送信や課金はありません。</p>'
-        : `<p class="ng-text">使用できません</p><p>${esc(st.recognition.reason)}</p><p>手入力での登録は使えます。</p>`}
-      <p>今日の日付（このMacの時計）：<strong>${esc(st.today)}</strong></p>
+    <section class="card settings-card set-row">
+      <div><h2>「もうすぐ」の日数</h2><small>この日数以内を注意に</small></div>
+      <div class="stepper"><button data-action="soon-step" data-d="-1" aria-label="減らす">−</button><b id="soon-v">${s.soonDays}</b><button data-action="soon-step" data-d="1" aria-label="増やす">＋</button></div>
     </section>
     <section class="card settings-card">
-      <h2>使い切り・廃棄の記録（最新30件）</h2>
+      <h2>最近の記録</h2>
       ${hist.length ? `<ul class="hist">${hist.map((h) => `<li><span class="badge ${act[h.action][1]}">${act[h.action][0]}</span>${esc(h.itemName)}<time>${fmtTime(h.at)}</time></li>`).join('')}</ul>` : '<p>まだ記録はありません。</p>'}
-    </section>
-    <section class="card settings-card">
-      <h2>データの保存場所</h2>
-      <p>バーコードを登録すると、ネットの商品データベース <a href="https://world.openfoodfacts.org" target="_blank" rel="noopener">Open Food Facts</a>（CC BY-SA）で商品名と画像を調べます。送るのはバーコードの数字だけです。日本の商品は登録されていないことも多く、その場合はアプリ内のイラストを表示します。</p>
-      <p>食材・履歴はアプリフォルダの <code>data/app.db</code>（SQLite）に、選んだ写真は <code>data/uploads/</code> に保存されます。バックアップしたいときは <code>data</code> フォルダごとコピーしてください。</p>
     </section>`;
-  document.getElementById('settings-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const err = document.getElementById('settings-err');
-    err.textContent = '';
-    const v = Number(e.target.soonDays.value);
-    try {
-      await api('PUT', '/api/settings', { soonDays: v });
-      toast('設定を保存しました');
-    } catch (ex) { err.textContent = ex.message; }
-  });
 }
+let soonTimer;
+actions['soon-step'] = (el) => {
+  const v = document.getElementById('soon-v');
+  const n = Math.min(14, Math.max(2, Number(v.textContent) + Number(el.dataset.d)));
+  if (n === Number(v.textContent)) return;
+  v.textContent = n;
+  v.animate?.([{ transform: 'scale(1.35)' }, { transform: 'scale(1)' }], { duration: 260, easing: 'cubic-bezier(.3,1.6,.5,1)' });
+  clearTimeout(soonTimer);
+  soonTimer = setTimeout(() => api('PUT', '/api/settings', { soonDays: n }).then(() => toast(`${n}日にしました`), (e) => toast(e.message, true)), 600);
+};
 
 // ============ ダイアログ（詳細・編集・新規・確認） ============
 

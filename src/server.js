@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { execFile } = require('node:child_process');
 const { openDb, createRepo, ValidationError } = require('./db');
-const { recognizeImage, ensureEngine } = require('./recognize');
+const { recognizeImage, ensureEngine, buildCandidates } = require('./recognize');
 const { recommend } = require('./recipes');
 const { FOODS } = require('./foods');
 const dates = require('./dates');
@@ -128,7 +128,30 @@ async function createApp({ dbPath, dataDir, dbUrl, dbAuthToken }) {
     }],
     ['POST', /^\/api\/uploads\/([a-z0-9-]+\.jpg)\/recognize$/, async (_r, m) =>
     {
-      const r = await recognizeImage(uploadPath(m[1]), (code) => repo.barcodeName(code), dates.today());
+      return enrich(await recognizeImage(uploadPath(m[1]), (code) => repo.barcodeName(code), dates.today()));
+    }],
+    // スマホのブラウザ内で読んだバーコードから候補を作る（サーバーの画像認識が無い環境用）
+    ['POST', /^\/api\/barcodes\/candidates$/, async (req) => {
+      const body = await readJson(req);
+      const list = Array.isArray(body.barcodes) ? body.barcodes.slice(0, 20) : [];
+      const barcodes = [];
+      for (const b of list) {
+        const value = String(b?.value || '');
+        if (!/^[0-9A-Za-z]{4,32}$/.test(value) || barcodes.some((x) => x.value === value)) continue;
+        const bx = b.box || {};
+        const n = (v) => Math.min(1, Math.max(0, Number(v) || 0));
+        barcodes.push({ value, box: { x: n(bx.x), y: n(bx.y), w: n(bx.w), h: n(bx.h) } });
+      }
+      const known = {};
+      for (const b of barcodes) known[b.value] = await repo.barcodeName(b.value);
+      return enrich({
+        candidates: buildCandidates({ texts: [], barcodes, labels: [] }, (c) => known[c] || null, dates.today()),
+        raw: { texts: [], barcodes: barcodes.map((b) => b.value), labels: [] },
+      });
+    }],
+  ];
+
+  async function enrich(r) {
       // バーコードがあれば、ネットの商品データベースで名前と画像を調べる
       await Promise.all(r.candidates.filter((c) => c.barcode).map(async (c) => {
         const p = await repo.products.lookup(c.barcode);
@@ -143,8 +166,7 @@ async function createApp({ dbPath, dataDir, dbUrl, dbAuthToken }) {
         }
       }));
       return r;
-    }],
-  ];
+  }
 
   const serveStatic = (res, file, base) => {
     const p = path.normalize(path.join(base, file));
