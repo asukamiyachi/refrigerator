@@ -14,6 +14,8 @@ const RECIPES = [
 
 /** items: 在庫（toItem 済み）。各レシピに在庫との対応を付ける */
 function recommend(items) {
+  // 消費期限が過ぎた食材は食べない前提なので、レシピの材料にしない（賞味期限切れは「早めに」として扱う）
+  items = items.filter((i) => !(i.expiryType === 'consume' && i.urgency === 'expired'));
   const urgentRank = { expired: 0, today: 1, tomorrow: 2, soon: 3, ok: 4 };
   return RECIPES.map((r) => {
     const ingredients = r.ingredients.map((name) => {

@@ -28,7 +28,7 @@ function fixDigits(s) {
   return s.replace(/[\dOoDQlI|iSsBZzGbgq][\dOoDQlI|iSsBZzGbgq./\-年月日 ]*[\dOoDQlI|iSsBZzGbgq]/g, (run) => {
     const digits = (run.match(/\d/g) || []).length;
     const letters = (run.match(/[OoDQlI|iSsBZzGbgq]/g) || []).length;
-    if (digits < 3 || letters > digits / 2) return run; // 数字が少ない＝ただの英単語
+    if (digits < 3 || letters > digits) return run; // 数字が少ない＝ただの英単語
     return run.replace(/[OoDQlI|iSsBZzGbgq]/g, (c) => map[c]);
   });
 }
@@ -72,7 +72,11 @@ function findDates(text, today = dates.today()) {
   const push = (y, m, d, raw, start, opt = {}) => {
     const ds = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
     if (!dates.isValidDate(ds) || y < 2000 || y > 2100) return false;
-    found.push({ date: ds, raw: raw.trim(), yearGuessed: !!opt.yearGuessed, compact: !!opt.compact, kind: kindAt(start) });
+    // 末尾が欠けた読み取り（26.12.2 ← 26.12.25、2026年12月2 ← 2026年12月25日）を見分ける：
+    // 区切り数字の日付は日が1桁なら普通0を付ける（26.12.02）。年月日の表記は「日」で終わる
+    const r = raw.trim();
+    const truncated = (/[.\/-]\s*\d$/.test(r) && /\d{2}\s*[.\/-]\s*\d{2}\s*[.\/-]\s*\d$/.test(r) && s.slice(start + raw.length).trim() === '') || (/月\s*\d{1,2}$/.test(r) && !/日/.test(s.slice(start + raw.length, start + raw.length + 2)));
+    found.push({ date: ds, raw: r, yearGuessed: !!opt.yearGuessed, compact: !!opt.compact, truncated, kind: kindAt(start) });
     return true;
   };
   const take = (re, fn) => {
@@ -145,18 +149,28 @@ function gap(a, b) {
   return Math.hypot(dx * 1.6, dy);
 }
 
-/** 同じ位置で複数の読み方（BarcodeDetector と zxing、全体と部分）に読まれたものを1つにまとめる。位置が違えば同じJANでも別の商品 */
+/**
+ * 同じ位置で複数回読まれたもの（BarcodeDetector と zxing、全体と区画）を1つにまとめる。位置が違えば同じJANでも別の商品。
+ * 同じ位置で違う値が読まれたら多数決（端末の BarcodeDetector は2票）。負けた値は altValues に残して「要確認」にする
+ */
 function dedupeBarcodes(list) {
-  const out = [];
+  const groups = [];
   for (const b of list) {
-    const same = out.find((o) => o.value === b.value && (overlap(o.box, b.box) > 0.3 || dist(o.box, b.box) < Math.max(o.box.w, b.box.w, 0.04) * 0.6));
-    if (same) {
-      same.engines = [...new Set([...same.engines, ...(b.engines || [b.engine]).filter(Boolean)])];
-      continue;
-    }
-    out.push({ ...b, engines: [...new Set((b.engines || [b.engine]).filter(Boolean))] });
+    const g = groups.find((gr) => gr.reads.some((o) => overlap(o.box, b.box) > 0.3 || (o.value === b.value && dist(o.box, b.box) < Math.max(o.box.w, b.box.w, 0.04) * 0.6)));
+    if (g) g.reads.push(b); else groups.push({ reads: [b] });
   }
-  return out;
+  return groups.map(({ reads }) => {
+    const votes = new Map();
+    for (const r of reads) votes.set(r.value, (votes.get(r.value) || 0) + (r.engine === 'BarcodeDetector' ? 2 : 1));
+    const ranked = [...votes.entries()].sort((a, b) => b[1] - a[1]);
+    const [value] = ranked[0];
+    const best = reads.find((r) => r.value === value);
+    return {
+      ...best,
+      engines: [...new Set(reads.filter((r) => r.value === value).map((r) => r.engine).filter(Boolean))],
+      altValues: ranked.slice(1).map(([v]) => v),
+    };
+  });
 }
 
 // 商品と期限を結びつけてよい最大の距離（写真の幅・高さに対する割合、縁どうし）。これより遠い日付は「どの商品か分からない」とする
@@ -193,7 +207,7 @@ function buildCandidates(raw, lookupBarcode = () => null, today = dates.today())
     return {
       food: findFood(learned), name: learned || '', nameSource: learned ? 'barcode' : null,
       nameEvidence: learned ? `登録済みバーコード ${b.value}` : '', box: b.box, barcode: b.value,
-      barcodeFormat: b.format || '', engines: b.engines,
+      barcodeFormat: b.format || '', engines: b.engines, altValues: b.altValues || [],
     };
   });
 
@@ -250,7 +264,9 @@ function buildCandidates(raw, lookupBarcode = () => null, today = dates.today())
     const nearType = near.map((u) => expiryTypeIn(u.text)).find(Boolean) || null;
     const nearWord = near.some((u) => EXPIRY_WORD.test(normalize(u.text)));
     const nearNot = near.some((u) => NOT_EXPIRY.test(normalize(u.text)) && !EXPIRY_WORD.test(normalize(u.text)));
-    for (const d of findDates(t.text, today)) {
+    // 「賞味期限」が上の行にあり、この行が日付だけ（20270102 など）のときは、言葉が同じ行にあるものとして読む
+    const parsed = nearWord && !nearNot && !EXPIRY_WORD.test(normalize(t.text)) ? findDates(`期限 ${t.text}`, today) : findDates(t.text, today);
+    for (const d of parsed) {
       let kind = d.kind;
       if (kind === 'unknown' && nearWord && !nearNot) kind = 'expiry';
       if (kind === 'unknown' && nearNot) kind = 'other';
@@ -311,6 +327,7 @@ function shape(c, today) {
   const warnings = [];
   if (!c.name) warnings.push(c.barcode ? 'バーコードは読めましたが商品名が分かりません（初回は手入力してください。次回から自動で入ります）' : '食材名を読み取れませんでした');
   if (c.barcodeConflict) warnings.push(`このバーコードは以前「${c.barcodeConflict}」で登録されています`);
+  if (c.altValues?.length) warnings.push(`バーコードが別の数字（${c.altValues.join('、')}）にも読めました。数字を確認してください`);
   let expiryDate = '';
   let expiryType = c.food?.expiryType || 'best';
   let expiryTypeSource = 'default';
@@ -321,6 +338,7 @@ function shape(c, today) {
     dateSource = 'ocr';
     if (c.date.expiryType) { expiryType = c.date.expiryType; expiryTypeSource = 'ocr'; }
     if (c.date.yearGuessed) { warnings.push(`「${c.date.raw}」には年が無いため、${expiryDate.slice(0, 4)}年と推測しました`); risky = true; }
+    if (c.date.truncated) { warnings.push(`「${c.date.raw}」は末尾が欠けている可能性があります`); risky = true; }
     if (c.date.compact) { warnings.push(`「${c.date.raw}」を日付として読みました。合っているか確認してください`); risky = true; }
     if (c.date.kind !== 'expiry') { warnings.push('期限を示す言葉が見つかりません（製造日などの可能性があります）'); risky = true; }
     if ((c.date.confidence ?? 1) < 0.6) { warnings.push('日付の読み取りが不確かです'); risky = true; }
@@ -332,7 +350,7 @@ function shape(c, today) {
     warnings.push('期限の日付が見つかりませんでした（入力してください）');
   }
   if (expiryTypeSource === 'default') warnings.push('期限の種類（消費／賞味）は読み取れなかったため初期値です');
-  const certain = !!c.name && dateSource === 'ocr' && !risky && expiryTypeSource === 'ocr' && !c.barcodeConflict && expiryDate >= today;
+  const certain = !!c.name && dateSource === 'ocr' && !risky && !c.altValues?.length && expiryTypeSource === 'ocr' && !c.barcodeConflict && expiryDate >= today;
   return {
     name: c.name,
     nameSource: c.nameSource,

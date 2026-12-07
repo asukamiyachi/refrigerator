@@ -11,6 +11,8 @@ const dates = require('./dates');
 
 const ROOT = path.join(__dirname, '..');
 const PUBLIC = path.join(ROOT, 'public');
+// 評価ページを出すか（開発時だけ。Vercel や BENCH=0 では出さない）
+const BENCH = !process.env.VERCEL && process.env.BENCH !== '0';
 
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
@@ -146,6 +148,16 @@ async function createApp({ dbPath, dataDir, dbUrl, dbAuthToken }) {
       return r;
   }
 
+  // 評価用：生成した画像や読み取り結果を bench/ の下に保存する（開発環境だけ）
+  const saveBench = (buf, url) => {
+    const rel = String(url.searchParams.get('path') || '');
+    if (!/^(data|results)\/[a-z0-9_-]+(\/[a-z0-9_-]+)?\.(png|jpg|json)$/.test(rel)) throw new ValidationError('保存先が正しくありません');
+    const dest = path.join(ROOT, 'bench', rel);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.writeFileSync(dest, buf);
+    return { saved: rel, bytes: buf.length };
+  };
+
   const serveStatic = (res, file, base) => {
     const p = path.normalize(path.join(base, file));
     if (!p.startsWith(base) || !fs.existsSync(p) || fs.statSync(p).isDirectory()) return false;
@@ -168,6 +180,13 @@ async function createApp({ dbPath, dataDir, dbUrl, dbAuthToken }) {
       if (pathname.startsWith('/uploads/')) {
         if (serveStatic(res, pathname.slice('/uploads/'.length), uploadDir)) return;
         return send(res, 404, { error: '画像が見つかりません' });
+      }
+      // 認識精度の評価ページ（開発用。公開版 Vercel では使わない）
+      if (BENCH && pathname.startsWith('/bench/')) {
+        if (req.method === 'POST' && pathname === '/bench/api/save') return send(res, 200, saveBench(await readBody(req, 30 * 1024 * 1024), url));
+        if (pathname.startsWith('/bench/fixtures/') && serveStatic(res, pathname.slice('/bench/fixtures/'.length), path.join(ROOT, 'test', 'fixtures'))) return;
+        if (serveStatic(res, pathname.slice('/bench/'.length) || 'index.html', path.join(ROOT, 'bench'))) return;
+        return send(res, 404, { error: 'ファイルが見つかりません' });
       }
       if (serveStatic(res, pathname === '/' ? 'index.html' : pathname, PUBLIC)) return;
       // 画面のURL（/stock など）は index.html を返して、画面側で切り替える

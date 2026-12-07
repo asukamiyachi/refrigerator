@@ -291,3 +291,68 @@ test('スマホで読んだバーコードから候補を作る', async () => {
       [['鶏むね肉', '4974502800122', 'consume', '2026-12-08', 'auto']]);
   } finally { t.close(); }
 });
+
+test('消費期限切れの食材はレシピの材料にしない', () => {
+  const { recommend } = require('../src/recipes');
+  const ham = { id: 1, name: 'ハム', expiryType: 'consume', urgency: 'expired', daysLeft: -1 };
+  const egg = { id: 2, name: 'たまご', expiryType: 'best', urgency: 'expired', daysLeft: -2 };
+  const r = recommend([ham, egg]).find((x) => x.id === 'omelette');
+  assert.equal(r.ingredients.find((i) => i.name === 'ハム').inStock, false);
+  assert.equal(r.ingredients.find((i) => i.name === 'たまご').inStock, true); // 賞味期限切れは残す
+});
+
+test('期限の書き方（区切りなし・令和・OCRの誤り）と、期限でない数字の除外', () => {
+  const { findDates, validBarcode } = require('../src/recognize');
+  const d = (s) => findDates(s, '2026-12-07').filter((x) => x.kind !== 'other').map((x) => x.date);
+  assert.deepEqual(d('賞味期限 20261210'), ['2026-12-10']);
+  assert.deepEqual(d('消費期限 261210'), ['2026-12-10']);
+  assert.deepEqual(d('20261210'), []); // 期限の言葉が無い区切りなしの数字は日付にしない（ロット番号の可能性）
+  assert.deepEqual(d('賞味期限 R8.12.10'), ['2026-12-10']);
+  assert.deepEqual(d('賞味期限 2O26.l2.1O'), ['2026-12-10']); // O→0、l→1
+  assert.deepEqual(d('賞味期限 ２０２６年１２月１０日'), ['2026-12-10']);
+  assert.deepEqual(d('製造日 26.12.01'), []); // 製造日は期限ではない
+  assert.equal(findDates('製造日 26.12.01 賞味期限 26.12.10', '2026-12-07').find((x) => x.kind === 'expiry').date, '2026-12-10');
+  assert.deepEqual(d('LOT 261210'), []);
+  assert.deepEqual(d('価格 1,280円'), []);
+  assert.equal(validBarcode('4902720152341'), true);
+  assert.equal(validBarcode('4902720152342'), false); // チェックデジット違い
+  assert.equal(validBarcode('49027201'), false);
+});
+
+test('対応付け：同じJANの別個体・距離の上限・曖昧なときは要確認', () => {
+  const box = (x, y, w = 0.12, h = 0.04) => ({ x, y, w, h });
+  // 同じ牛乳（同じJAN）が2本、期限が違う
+  const two = buildCandidates({
+    barcodes: [{ value: '4902720152341', box: box(0.1, 0.3) }, { value: '4902720152341', box: box(0.6, 0.3) }],
+    texts: [
+      { text: '牛乳', confidence: 0.95, box: box(0.1, 0.1) }, { text: '賞味期限 26.12.10', confidence: 0.95, box: box(0.1, 0.2) },
+      { text: '牛乳', confidence: 0.95, box: box(0.6, 0.1) }, { text: '賞味期限 26.12.20', confidence: 0.95, box: box(0.6, 0.2) },
+    ],
+  }, () => null, '2026-12-07');
+  assert.deepEqual(two.map((c) => [c.barcode, c.expiryDate, c.status]).sort(), [['4902720152341', '2026-12-10', 'auto'], ['4902720152341', '2026-12-20', 'auto']]);
+  // 期限が商品から遠い → 結びつけず、名前の無い候補として残す
+  const far = buildCandidates({
+    barcodes: [{ value: '4902720152341', box: box(0.05, 0.05) }],
+    texts: [{ text: '消費期限 26.12.09', confidence: 0.95, box: box(0.8, 0.9) }],
+  }, () => null, '2026-12-07');
+  assert.equal(far.length, 2);
+  assert.equal(far.find((c) => c.barcode).expiryDate, '');
+  assert.ok(far.find((c) => !c.barcode).warnings.some((w) => w.includes('どの商品の期限か分かりません')));
+  // 2つの商品のちょうど間にある期限 → どちらか分からないので自動確定しない
+  const mid = buildCandidates({
+    barcodes: [{ value: '4902720152341', box: box(0.1, 0.3) }, { value: '4974502800122', box: box(0.4, 0.3) }],
+    texts: [{ text: '牛乳', confidence: 0.95, box: box(0.1, 0.25, 0.1, 0.03) }, { text: '鶏むね肉', confidence: 0.95, box: box(0.4, 0.25, 0.1, 0.03) }, { text: '消費期限 26.12.09', confidence: 0.95, box: box(0.26, 0.36, 0.1, 0.03) }],
+  }, () => null, '2026-12-07');
+  const dated = mid.filter((c) => c.expiryDate);
+  assert.equal(dated.length, 1);
+  assert.equal(dated[0].status, 'check');
+  assert.ok(dated[0].warnings.some((w) => w.includes('隣の商品')));
+  // 期限の言葉が無い日付・製造日しか無い → 自動確定しない／期限にしない
+  const mfg = buildCandidates({
+    barcodes: [{ value: '4902720152341', box: box(0.1, 0.3) }],
+    texts: [{ text: '製造日 26.12.01', confidence: 0.95, box: box(0.1, 0.25) }],
+  }, () => null, '2026-12-07');
+  assert.equal(mfg[0].expiryDate, '');
+  // チェックデジットの合わないバーコードは使わない
+  assert.deepEqual(buildCandidates({ barcodes: [{ value: '4902720152342', box: box(0.1, 0.1) }], texts: [] }, () => null, '2026-12-07'), []);
+});
