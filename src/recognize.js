@@ -226,6 +226,15 @@ function buildCandidates(raw, lookupBarcode = () => null, today = dates.today())
     };
   });
 
+  // 前に登録した名前（例「明治おいしい牛乳」）が、ラベルの食材名（例「牛乳」）を含むなら、登録した名前のまま使う
+  const keepLearned = (it, n) => {
+    if (it.nameSource !== 'barcode' || !it.name) return false;
+    const a = normalize(it.name).replace(/\s/g, ''), b = normalize(n.food.name).replace(/\s/g, '');
+    if (!a.includes(b) && !(it.food && it.food === n.food)) return false;
+    it.food = it.food || n.food; it.nameBox = n.box;
+    return true;
+  };
+
   // 3) 文字の中の食材名：近くのバーコード商品に名前として付ける。近くに無ければ名前だけの商品にする
   const names = [];
   for (const t of texts) {
@@ -245,6 +254,7 @@ function buildCandidates(raw, lookupBarcode = () => null, today = dates.today())
     // 別の商品（バーコード）もほぼ同じ近さにある名前は、どちらの名前か分からない
     const mine = gap(n.box, it.box);
     if (items.some((o, k) => k !== ii && o.barcode && gap(n.box, o.box) < Math.max(mine, 0.015) * AMBIGUOUS_RATIO)) it.nameAmbiguous = true;
+    if (keepLearned(it, n)) continue;
     if (it.name && it.name !== n.food.name) it.barcodeConflict = it.name; // 覚えている名前と写っている文字が違う
     it.food = n.food; it.name = n.food.name; it.nameSource = 'text'; it.nameEvidence = n.text;
     it.nameBox = n.box;
@@ -265,6 +275,7 @@ function buildCandidates(raw, lookupBarcode = () => null, today = dates.today())
     const lo = Math.min(n.box.y, it.box.y), hi = Math.max(n.box.y, it.box.y);
     if (items.some((o, k) => k !== ii && o.barcode && o.box.y > lo && o.box.y < hi && xo(o.box, it.box) > 0.3)) continue;
     nameUsed.add(ni); itemNamed.add(ii);
+    if (keepLearned(it, n)) continue;
     if (it.name && it.name !== n.food.name) it.barcodeConflict = it.name;
     it.food = n.food; it.name = n.food.name; it.nameSource = 'text'; it.nameEvidence = n.text;
     it.nameBox = n.box;
