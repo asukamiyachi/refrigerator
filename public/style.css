@@ -545,3 +545,5 @@ code { background: #f3ece2; padding: 1px 6px; border-radius: 6px; font-size: 13p
 .section-head .link-pill { white-space: nowrap; }
 .bottom-actions .btn { white-space: nowrap; font-size: clamp(14px, 1.6vw + 8px, 20px); padding: 10px 12px; }
 @media (min-width: 960px) { .bottom-actions { grid-template-columns: 1fr; } }
+.temp-banner { margin: 0 14px 10px; background: #fff2dc; color: #8a4a00; border-radius: 14px; padding: 8px 12px; font-size: 13px; font-weight: 700; }
+@media (min-width: 960px) { .temp-banner { margin: 0 0 12px; } }

@@ -170,7 +170,17 @@ document.addEventListener('click', (ev) => {
     fn(el, ev);
   }
 });
-actions.reload = () => route();
+actions.reload = () => // 公開版（Vercel）ではデータが一時的なことを常に表示
+api('GET', '/api/status').then((st) => {
+  if (!st.temporary) return;
+  const b = document.createElement('p');
+  b.className = 'temp-banner';
+  b.setAttribute('role', 'note');
+  b.textContent = 'お試し公開版です：データベース未接続のため、登録したデータはしばらくすると消えます。画像認識も使えません（手入力で登録できます）。';
+  document.querySelector('.site-header').after(b);
+}).catch(() => {});
+
+route();
 
 // ============ ホーム ============
 
@@ -823,7 +833,17 @@ actions['item-finish'] = async (el) => {
   try {
     const [it] = await api('POST', '/api/items/actions', { ids: [id], action });
     toast(action === 'used' ? `${it.name}を使い切りました！` : `${it.name}を廃棄しました`);
-    route();
+    // 公開版（Vercel）ではデータが一時的なことを常に表示
+api('GET', '/api/status').then((st) => {
+  if (!st.temporary) return;
+  const b = document.createElement('p');
+  b.className = 'temp-banner';
+  b.setAttribute('role', 'note');
+  b.textContent = 'お試し公開版です：データベース未接続のため、登録したデータはしばらくすると消えます。画像認識も使えません（手入力で登録できます）。';
+  document.querySelector('.site-header').after(b);
+}).catch(() => {});
+
+route();
   } catch (e) { toast(e.message, true); }
 };
 
@@ -1012,9 +1032,29 @@ actions['manual-add'] = async () => {
       const it = await api('POST', '/api/items', data);
       closeDialog();
       toast(`${it.name}を登録しました！`);
-      route();
+      // 公開版（Vercel）ではデータが一時的なことを常に表示
+api('GET', '/api/status').then((st) => {
+  if (!st.temporary) return;
+  const b = document.createElement('p');
+  b.className = 'temp-banner';
+  b.setAttribute('role', 'note');
+  b.textContent = 'お試し公開版です：データベース未接続のため、登録したデータはしばらくすると消えます。画像認識も使えません（手入力で登録できます）。';
+  document.querySelector('.site-header').after(b);
+}).catch(() => {});
+
+route();
     } catch (e) { showFormError(f, e); }
   };
 };
+
+// 公開版（Vercel）ではデータが一時的なことを常に表示
+api('GET', '/api/status').then((st) => {
+  if (!st.temporary) return;
+  const b = document.createElement('p');
+  b.className = 'temp-banner';
+  b.setAttribute('role', 'note');
+  b.textContent = 'お試し公開版です：データベース未接続のため、登録したデータはしばらくすると消えます。画像認識も使えません（手入力で登録できます）。';
+  document.querySelector('.site-header').after(b);
+}).catch(() => {});
 
 route();

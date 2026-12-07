@@ -65,6 +65,11 @@ function createApp({ dbPath, dataDir }) {
   /** アップロード画像を sips（macOS標準）で JPEG・最大2400pxに揃える。失敗したら元のまま */
   const normalizeImage = (src, dest, type) =>
     new Promise((resolve) => {
+      if (process.platform !== 'darwin') {
+        // macOS 以外（Vercel など）では変換できないので、そのまま保存する
+        fs.copyFileSync(src, dest);
+        return resolve(true);
+      }
       execFile('sips', ['-s', 'format', 'jpeg', '-Z', '2400', src, '--out', dest], { timeout: 30000 }, (err) => {
         if (!err && fs.existsSync(dest)) return resolve(true);
         if (type === 'image/jpeg') { fs.copyFileSync(src, dest); return resolve(true); }
@@ -100,7 +105,7 @@ function createApp({ dbPath, dataDir }) {
     ['GET', /^\/api\/settings$/, () => repo.getSettings()],
     ['PUT', /^\/api\/settings$/, async (req) => repo.updateSettings(await readJson(req))],
     ['GET', /^\/api\/catalog$/, () => FOODS.map(({ name, image, storage, expiryType, days }) => ({ name, image, storage, expiryType, days }))],
-    ['GET', /^\/api\/status$/, async () => ({ today: dates.today(), recognition: await ensureEngine() })],
+    ['GET', /^\/api\/status$/, async () => ({ today: dates.today(), recognition: await ensureEngine(), temporary: !!process.env.VERCEL })],
     ['POST', /^\/api\/uploads$/, async (req) => {
       const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
       if (!IMAGE_TYPES.includes(type)) throw new ValidationError('画像ファイル（JPEG・PNG・HEIC・WebP）を選んでください');

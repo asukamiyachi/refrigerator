@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "description": "もんすたーれいぞうこ - 食材の在庫・期限管理Webアプリ",
-  "engines": { "node": ">=22.13" },
+  "engines": { "node": "24.x" },
   "scripts": {
     "start": "node src/server.js",
     "setup": "swiftc -O vision/vision.swift -o vision/vision",
