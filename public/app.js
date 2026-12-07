@@ -669,6 +669,7 @@ async function renderReview(_p, alive) {
 function drawReview(errors = {}) {
   const rows = cap.review;
   const rawPhotos = cap.photos.filter((p) => p.state === 'done' && p.raw);
+  let okCount = 0;
   const list = rows.map((r, i) => {
     const img = catalogImage(r.name);
     const chip = r.source === 'manual'
@@ -694,8 +695,18 @@ function drawReview(errors = {}) {
     const thumb = r.productImage ? `<img src="${esc(r.productImage)}" alt="" referrerpolicy="no-referrer" onerror="this.src='/img/food-generic.png'">`
       : img ? `<img src="/img/${esc(img)}" alt="">` : '<img src="/img/food-generic.png" alt="">';
     const quick = [[3, '3日'], [7, '1週間'], [30, '1か月']].map(([d, l]) => `<button type="button" class="qchip" data-action="rev-date" data-i="${i}" data-d="${d}">${l}</button>`).join('');
+    const hard = !r.name || !r.expiryDate || !!err;
+    if (!hard) okCount++;
+    if (!hard && !revOpen.has(r.key)) {
+      return `
+    <button class="rsum" style="--i:${i}" data-action="rev-open" data-k="${esc(r.key)}" aria-label="${esc(r.name)}を編集">
+      <span class="rcard-img tone-${r.storage}">${thumb}<span class="rok">${ICON.check}</span></span>
+      <span class="smeta"><b>${esc(r.name)}</b><small>${EXPIRY_LABEL[r.expiryType]} ${md(r.expiryDate)}・${STORAGE_LABEL[r.storage]}${short.length ? '・⚠︎' : ''}</small></span>
+      <span class="redit">${ICON.pencil}</span>
+    </button>`;
+    }
     return `
-    <article class="rcard ${short.length ? 'need' : 'ok'}" style="--i:${i}" aria-label="${i + 1}件目 ${esc(r.name || '名前未入力')}">
+    <article class="rcard ${hard ? 'need' : 'ok'}" style="--i:${i}" aria-label="${i + 1}件目 ${esc(r.name || '名前未入力')}">
       <div class="rcard-top">
         <span class="rcard-img tone-${r.storage}">${thumb}</span>
         <input class="rname" list="food-names" data-k="name" data-i="${i}" value="${esc(r.name)}" maxlength="40" placeholder="食材の名前" aria-label="食材名" ${err?.field === 'name' || !r.name ? 'aria-invalid="true"' : ''}>
@@ -712,27 +723,26 @@ function drawReview(errors = {}) {
         <div class="seg" role="group" aria-label="保存場所">${['fridge', 'freezer', 'pantry'].map((st) => `<button type="button" data-action="rev-set" data-i="${i}" data-k="storage" data-v="${st}" aria-pressed="${r.storage === st}">${STORAGE_LABEL[st]}</button>`).join('')}</div>
       </div>
       ${short.length ? `<p class="rwarn">${ICON.warn}${esc(short.join('・'))}</p>` : ''}
+      ${!hard ? `<button class="rdone" data-action="rev-open" data-k="${esc(r.key)}">${ICON.check}OK</button>` : ''}
     </article>`;
   }).join('');
 
   $main.innerHTML = `
-    <div class="page-title-row">
-      <a class="icon-back" href="#/capture" aria-label="一括登録に戻る">${ICON.back}</a>
-      <h1 class="page-title">確認</h1>
-      <span class="count-pill">${rows.length}品</span>
+    <div class="rv-top">
+      <a class="icon-back" href="#/capture" aria-label="撮影に戻る">${ICON.back}</a>
+      <div><h1 class="page-title">確認</h1><p class="rv-sub">${rows.length - okCount ? `<b>${rows.length - okCount}品</b> 入力してね` : 'ぜんぶOK！'}</p></div>
+      <div class="rv-prog" style="--p:${rows.length ? (okCount / rows.length) * 100 : 0}"><span>${okCount}<small>/${rows.length}</small></span></div>
     </div>
     <datalist id="food-names">${(catalog || []).map((c) => `<option value="${esc(c.name)}">`).join('')}</datalist>
     ${rows.length ? `<div class="rlist">${list}</div>` : `<div class="card empty"><img src="/img/mon-yellow.png" alt=""><p>確認する食材がありません。<br>写真を読み取るか、手入力で追加してください。</p></div>`}
     <button class="radd" data-action="rev-add">＋ 手で追加</button>
-    <div class="card review-footer">
-      <span class="cnt"><b>${rows.length}</b>品</span>
-      <button class="btn btn-primary" data-action="rev-submit" ${rows.length ? '' : 'disabled'}>登録する${ICON.chev}</button>
-    </div>`;
+    ${rows.length ? `<div class="rv-bar"><button class="cap-main ${okCount === rows.length ? '' : 'wait'}" data-action="rev-submit">${ICON.check}${rows.length}品を登録</button></div>` : ''}`;
 
   $main.querySelectorAll('[data-k]').forEach((el) => {
     el.addEventListener('change', () => {
       const r = cap.review[Number(el.dataset.i)];
       r[el.dataset.k] = el.value;
+      revOpen.add(r.key); // 入力中のカードは勝手に閉じない
       if (el.dataset.k === 'name') {
         const f = catalog.find((c) => c.name === el.value.trim());
         if (f && r.source === 'manual' && !r.touchedStorage) r.storage = f.storage;
@@ -754,9 +764,11 @@ actions['rev-add'] = () => {
   cap.review.push({ key: 'm' + Date.now(), source: 'manual', name: '', barcode: '', expiryType: 'best', expiryDate: '', storage: 'fridge', quantity: '', location: '', status: 'manual', warnings: [] });
   saveCap();
   drawReview();
-  const inputs = $main.querySelectorAll('input.name');
+  const inputs = $main.querySelectorAll('input.rname');
   inputs[inputs.length - 1]?.focus();
 };
+const revOpen = new Set();
+actions['rev-open'] = (el) => { const k = el.dataset.k; if (revOpen.has(k)) revOpen.delete(k); else revOpen.add(k); drawReview(); };
 actions['rev-set'] = (el) => {
   const r = cap.review[Number(el.dataset.i)];
   r[el.dataset.k] = el.dataset.v;
@@ -765,6 +777,7 @@ actions['rev-set'] = (el) => {
 };
 actions['rev-date'] = (el) => {
   const r = cap.review[Number(el.dataset.i)];
+  revOpen.add(r.key);
   const d = new Date(TODAY + 'T00:00:00'); d.setDate(d.getDate() + Number(el.dataset.d));
   r.expiryDate = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   saveCap(); drawReview();
