@@ -250,17 +250,7 @@ document.addEventListener('click', (ev) => {
     fn(el, ev);
   }
 });
-actions.reload = () => // 公開版（Vercel）ではデータが一時的なことを常に表示
-api('GET', '/api/status').then((st) => {
-  if (!st.temporary) return;
-  const b = document.createElement('p');
-  b.className = 'temp-banner';
-  b.setAttribute('role', 'note');
-  b.textContent = 'お試し公開版です：データベース未接続のため、登録したデータはしばらくすると消えます。画像認識も使えません（手入力で登録できます）。';
-  document.querySelector('.site-header').after(b);
-}).catch(() => {});
-
-route();
+actions.reload = () => route();
 
 // ============ ホーム ============
 
@@ -1198,29 +1188,52 @@ function confirmBox(title, body, okLabel, danger = false) {
 
 function itemForm(it, isNew) {
   const d = it.expiryDate || '';
+  const img = catalogImage(it.name) || 'food-generic.png';
+  const picks = isNew && catalog?.length ? `<div class="ipicks" role="group" aria-label="よく使う食材">${catalog.map((c) => `
+      <button type="button" class="ipick" data-pick="${esc(c.name)}"><span><img src="/img/${esc(c.image)}" alt=""></span>${esc(c.name)}</button>`).join('')}</div>` : '';
+  const quick = [[0, '今日'], [1, '明日'], [3, '3日'], [7, '1週間'], [14, '2週間'], [30, '1か月']];
   return `
-    <form id="item-form" novalidate>
-      <div class="field-grid">
-        <label class="field wide"><span>食材名（必須）</span><input class="input name" name="name" list="dlg-food-names" maxlength="40" value="${esc(it.name)}" required ${isNew ? 'autofocus' : ''}></label>
-        <label class="field"><span>期限の種類</span><select class="select" name="expiryType">
-          <option value="best" ${it.expiryType !== 'consume' ? 'selected' : ''}>賞味期限</option><option value="consume" ${it.expiryType === 'consume' ? 'selected' : ''}>消費期限</option></select></label>
-        <label class="field"><span>期限の日付（必須）</span><input class="input" type="date" name="expiryDate" value="${esc(d)}" required></label>
-        <div class="field wide" role="group" aria-label="日付をすばやく入力"><span>かんたん入力</span>
-          <div style="display:flex;gap:6px;flex-wrap:wrap">${[0, 1, 3, 7, 14, 30].map((n) => `<button type="button" class="chip gray" data-quick="${n}">${n === 0 ? '今日' : n === 1 ? '明日' : `${n}日後`}</button>`).join('')}</div></div>
-        <label class="field"><span>保存場所</span><select class="select" name="storage">
-          ${['fridge', 'freezer', 'pantry'].map((s) => `<option value="${s}" ${it.storage === s ? 'selected' : ''}>${STORAGE_LABEL[s]}</option>`).join('')}</select></label>
-        <label class="field"><span>場所の詳細（任意）</span><input class="input" name="location" maxlength="30" value="${esc(it.location)}" placeholder="例：野菜室"></label>
-        <label class="field"><span>数量（任意）</span><input class="input" name="quantity" maxlength="30" value="${esc(it.quantity)}" placeholder="例：1パック"></label>
-        <div class="field"><label for="f-barcode"><span>バーコード（任意）</span></label>
-          <div style="display:flex;gap:6px"><input class="input" id="f-barcode" name="barcode" maxlength="20" inputmode="numeric" value="${esc(it.barcode)}" placeholder="例：4901234567894">
-          <button type="button" class="btn btn-sm btn-outline" data-lookup style="flex:none">商品を調べる</button></div></div>
-        <div class="field wide" id="product-result" aria-live="polite"></div>
-        <label class="field wide"><span>メモ（任意）</span><input class="input" name="note" maxlength="200" value="${esc(it.note)}"></label>
-      </div>
+    <form id="item-form" class="iform" novalidate>
+      ${picks}
+      <label class="iname"><span class="iphoto"><img id="f-photo" src="/img/${esc(img)}" alt=""></span>
+        <input class="rname" name="name" list="dlg-food-names" maxlength="40" value="${esc(it.name)}" placeholder="食材の名前" aria-label="食材名" required></label>
+      <input type="hidden" name="expiryType" value="${it.expiryType === 'consume' ? 'consume' : 'best'}">
+      <input type="hidden" name="storage" value="${esc(it.storage || 'fridge')}">
+      <section class="isec">
+        <h3>期限</h3>
+        <div class="rrow">
+          <div class="seg" data-seg="expiryType" role="group" aria-label="期限の種類">
+            <button type="button" data-v="best">賞味</button><button type="button" data-v="consume">消費</button></div>
+          <input class="rdate" type="date" name="expiryDate" value="${esc(d)}" aria-label="期限の日付" required>
+        </div>
+        <div class="iquick">${quick.map(([n, l]) => `<button type="button" class="qchip" data-quick="${n}">${l}</button>`).join('')}</div>
+      </section>
+      <section class="isec">
+        <h3>保存場所</h3>
+        <div class="seg iseg3" data-seg="storage" role="group" aria-label="保存場所">
+          <button type="button" data-v="fridge">${ICON.fridge}冷蔵</button><button type="button" data-v="freezer">${ICON.snow}冷凍</button><button type="button" data-v="pantry">${ICON.box}常温</button></div>
+      </section>
+      <section class="isec itwo">
+        <label><h3>数量</h3><input class="iinput" name="quantity" maxlength="30" value="${esc(it.quantity)}" placeholder="1パック"></label>
+        <label><h3>場所</h3><input class="iinput" name="location" maxlength="30" value="${esc(it.location)}" placeholder="野菜室"></label>
+      </section>
+      <details class="imore" ${it.barcode || it.note ? 'open' : ''}><summary>バーコード・メモ</summary>
+        <div class="ibar"><input class="iinput" id="f-barcode" name="barcode" maxlength="20" inputmode="numeric" value="${esc(it.barcode)}" placeholder="4901234567894" aria-label="バーコード">
+          <button type="button" class="pill-btn" data-lookup>調べる</button></div>
+        <div id="product-result" aria-live="polite"></div>
+        <input class="iinput" name="note" maxlength="200" value="${esc(it.note)}" placeholder="メモ" aria-label="メモ">
+      </details>
       <p class="form-error" id="form-err" role="alert"></p>
     </form>`;
 }
-
+function syncItemForm(f) {
+  f.querySelectorAll('[data-seg]').forEach((g) => g.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(f[g.dataset.seg].value === b.dataset.v))));
+  f.querySelectorAll('[data-quick]').forEach((b) => b.setAttribute('aria-pressed', String(!!TODAY && f.expiryDate.value === addDays(TODAY, Number(b.dataset.quick)))));
+  const ph = document.getElementById('f-photo');
+  const img = catalogImage(f.name.value.trim()) || 'food-generic.png';
+  if (ph && !ph.src.endsWith('/' + img)) { ph.src = '/img/' + img; ph.animate?.([{ transform: 'scale(.6)', opacity: 0 }, { transform: 'scale(1)', opacity: 1 }], { duration: 320, easing: 'cubic-bezier(.3,1.6,.5,1)' }); }
+  f.querySelectorAll('[data-pick]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.pick === f.name.value.trim())));
+}
 function bindItemForm() {
   const f = document.getElementById('item-form');
   const out = document.getElementById('product-result');
@@ -1241,7 +1254,17 @@ function bindItemForm() {
     } catch (e) { out.innerHTML = `<p class="form-error">${esc(e.message)}</p>`; }
     ev.target.disabled = false;
   });
-  f.querySelectorAll('[data-quick]').forEach((b) => b.addEventListener('click', () => { f.expiryDate.value = addDays(TODAY, Number(b.dataset.quick)); }));
+  f.querySelectorAll('[data-quick]').forEach((b) => b.addEventListener('click', () => { f.expiryDate.value = addDays(TODAY, Number(b.dataset.quick)); syncItemForm(f); }));
+  f.querySelectorAll('[data-seg] button').forEach((b) => b.addEventListener('click', () => { f[b.parentElement.dataset.seg].value = b.dataset.v; syncItemForm(f); }));
+  f.querySelectorAll('[data-pick]').forEach((b) => b.addEventListener('click', () => {
+    const c = catalog.find((x) => x.name === b.dataset.pick);
+    f.name.value = c.name; f.storage.value = c.storage; f.expiryType.value = c.expiryType;
+    if (TODAY && c.days) f.expiryDate.value = addDays(TODAY, c.days);
+    syncItemForm(f);
+  }));
+  f.name.addEventListener('input', () => syncItemForm(f));
+  f.expiryDate.addEventListener('change', () => syncItemForm(f));
+  syncItemForm(f);
   return f;
 }
 function formData(f) {
@@ -1312,16 +1335,16 @@ actions['manual-add'] = async () => {
   await getCatalog().catch(() => {});
   if (!TODAY) TODAY = (await api('GET', '/api/status').catch(() => ({}))).today || '';
   openDialog(`<div class="sheet-inner">
-    <div class="sheet-head">${monImg('mon-camera.png')}<h2 id="dlg-title">手入力で登録</h2>
+    <div class="sheet-head">${monImg('mon-camera.png')}<h2 id="dlg-title">手入力</h2>
       <button class="sheet-close" data-action="close-dialog" aria-label="閉じる">${ICON.close}</button></div>
     <datalist id="dlg-food-names">${(catalog || []).map((c) => `<option value="${esc(c.name)}">`).join('')}</datalist>
     ${itemForm({ name: '', expiryType: 'best', storage: 'fridge', location: '', quantity: '', barcode: '', note: '' }, true)}
-    <div class="sheet-actions"><button class="btn btn-soft" data-action="close-dialog">キャンセル</button><button class="btn btn-primary" id="dlg-create">登録する</button></div></div>`);
+    <div class="isubmit"><button class="cap-main" id="dlg-create">${ICON.check}登録する</button></div></div>`);
   $dialog.setAttribute('aria-labelledby', 'dlg-title');
   const f = bindItemForm();
   f.name.addEventListener('change', () => {
     const c = catalog?.find((x) => x.name === f.name.value.trim());
-    if (c) { f.storage.value = c.storage; f.expiryType.value = c.expiryType; }
+    if (c) { f.storage.value = c.storage; f.expiryType.value = c.expiryType; syncItemForm(f); }
   });
   document.getElementById('dlg-create').onclick = async () => {
     const data = formData(f);
@@ -1330,31 +1353,11 @@ actions['manual-add'] = async () => {
     try {
       const it = await api('POST', '/api/items', data);
       closeDialog();
-      toast(`${it.name}を登録しました！`);
-      // 公開版（Vercel）ではデータが一時的なことを常に表示
-api('GET', '/api/status').then((st) => {
-  if (!st.temporary) return;
-  const b = document.createElement('p');
-  b.className = 'temp-banner';
-  b.setAttribute('role', 'note');
-  b.textContent = 'お試し公開版です：データベース未接続のため、登録したデータはしばらくすると消えます。画像認識も使えません（手入力で登録できます）。';
-  document.querySelector('.site-header').after(b);
-}).catch(() => {});
-
-route();
+      toast(`${it.name}を登録しました！`); haptic('success');
+      route();
     } catch (e) { showFormError(f, e); }
   };
 };
-
-// 公開版（Vercel）ではデータが一時的なことを常に表示
-api('GET', '/api/status').then((st) => {
-  if (!st.temporary) return;
-  const b = document.createElement('p');
-  b.className = 'temp-banner';
-  b.setAttribute('role', 'note');
-  b.textContent = 'お試し公開版です：データベース未接続のため、登録したデータはしばらくすると消えます。画像認識も使えません（手入力で登録できます）。';
-  document.querySelector('.site-header').after(b);
-}).catch(() => {});
 
 // 公開版（Vercel）でデータが一時的なときだけ表示
 api('GET', '/api/status').then((st) => {
