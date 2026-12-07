@@ -1130,7 +1130,7 @@ async function renderSettings(_p, alive) {
     <section class="sgroup-card">
       <div class="srow-set">
         <span class="sico">${ICON.warn}</span>
-        <span class="hmeta"><b>「もうすぐ」の日数</b><small>この日数以内を注意に</small></span>
+        <span class="hmeta"><b>注意する日数</b><small>期限まであと何日で知らせる</small></span>
         <div class="stepper"><button data-action="soon-step" data-d="-1" aria-label="減らす">−</button><b id="soon-v">${s.soonDays}</b><button data-action="soon-step" data-d="1" aria-label="増やす">＋</button></div>
       </div>
     </section>

@@ -1175,3 +1175,16 @@ main:not(.enter) .hhero { animation: none; }
 .rsteps li { counter-increment: st; position: relative; padding: 2px 0 2px 40px; font-size: 14.5px; line-height: 1.6; font-weight: 600; }
 .rsteps li::before { content: counter(st); position: absolute; left: 0; top: 0; width: 28px; height: 28px; border-radius: 50%; background: var(--teal); color: #fff; font-weight: 800; font-size: 14px; display: grid; place-items: center; }
 .thero-txt { padding-right: 78px; } .thero-txt h1 { white-space: nowrap; }
+
+/* ===== Android（Galaxy）で文字が勝手に拡大されてズレないように ===== */
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+
+/* ===== 今日のミッション：文字が大きくなっても崩れない並び ===== */
+.thero { display: grid; grid-template-columns: auto 1fr; gap: 14px; align-items: center; padding: 16px 14px; }
+.thero-txt { padding-right: 0; min-width: 0; }
+.thero-txt h1 { white-space: nowrap; font-size: 12.5px; letter-spacing: .08em; }
+.thero-msg { white-space: nowrap; font-size: 20px; margin: 2px 0 8px; }
+.thero-msg b { font-size: 38px; }
+.thero-mon { width: 78px; right: 4px; bottom: 2px; opacity: .95; }
+.thero-week { position: relative; z-index: 1; }
+@media (max-width: 380px) { .ring.big { width: 80px; height: 80px; } .ring.big span { width: 62px; height: 62px; font-size: 26px; } .thero-mon { width: 70px; } }
