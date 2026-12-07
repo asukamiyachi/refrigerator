@@ -171,6 +171,18 @@ test('バーコードと商品名を覚える', async () => {
     const c = buildCandidates(raw, (code) => (code === '4902720152341' ? '牛乳' : null), '2026-12-07');
     assert.equal(c[0].name, '牛乳');
     assert.equal(c[0].nameSource, 'barcode');
+    // 自分で付けた名前（明治おいしい牛乳）は、ラベルの「牛乳」で上書きしない
+    const box = { x: 0.1, y: 0.1, w: 0.2, h: 0.1 };
+    const raw2 = { barcodes: [{ value: '4902720152341', box }], texts: [{ text: '牛乳', confidence: 0.95, box: { x: 0.1, y: 0.03, w: 0.1, h: 0.05 } }] };
+    const c2 = buildCandidates(raw2, () => '明治おいしい牛乳', '2026-12-07');
+    assert.equal(c2[0].name, '明治おいしい牛乳');
+    assert.ok(!c2[0].warnings.some((w) => w.includes('以前')));
+    // 名前が食い違うときは、従来どおり要確認
+    const c3 = buildCandidates(raw2, () => 'テストソース', '2026-12-07');
+    assert.ok(c3[0].warnings.some((w) => w.includes('以前「テストソース」')));
+    // 手入力でバーコードを調べると、前に登録した名前が返る
+    const p = (await t.call('GET', '/api/products/4902720152341')).body;
+    assert.equal(p.learnedName, milk.name);
   } finally { t.close(); }
 });
 

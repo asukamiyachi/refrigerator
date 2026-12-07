@@ -1193,7 +1193,12 @@ function bindItemForm() {
     out.innerHTML = '<p class="fixed-note">ネットの商品データベースで調べています…</p>';
     try {
       const p = await api('GET', `/api/products/${code}`);
-      if (p.error) out.innerHTML = `<p class="form-error">${esc(p.error)}</p>`;
+      if (p.learnedName) {
+        out.innerHTML = `<div class="product-found"><div><b>${esc(p.learnedName)}</b><p class="fixed-note">前にこのバーコードで登録した名前です。</p>
+          <button type="button" class="btn btn-sm btn-soft" data-use-name>この名前を使う</button></div></div>`;
+        out.querySelector('[data-use-name]').addEventListener('click', () => { f.name.value = p.learnedName; f.name.focus(); syncItemForm(f); });
+        if (!f.name.value.trim()) { f.name.value = p.learnedName; syncItemForm(f); }
+      } else if (p.error) out.innerHTML = `<p class="form-error">${esc(p.error)}</p>`;
       else if (!p.found) out.innerHTML = '<p class="fixed-note">商品データベースに登録がありませんでした（アプリ内のイラストを表示します）。</p>';
       else {
         out.innerHTML = `<div class="product-found">${p.imageUrl ? `<img src="${esc(p.imageUrl)}" alt="商品画像" referrerpolicy="no-referrer">` : ''}<div><b>${esc(p.name || '（商品名の登録なし）')}</b><p class="fixed-note">出典：Open Food Facts（CC BY-SA）。保存すると一覧にこの画像が表示されます。</p>

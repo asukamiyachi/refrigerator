@@ -85,7 +85,11 @@ async function createApp({ dbPath, dataDir, dbUrl, dbAuthToken }) {
     ['GET', /^\/api\/items\/(\d+)$/, (_r, m) => repo.getItem(m[1])],
     ['PATCH', /^\/api\/items\/(\d+)$/, async (req, m) => repo.updateItem(m[1], await readJson(req))],
     ['DELETE', /^\/api\/items\/(\d+)$/, (_r, m) => repo.deleteItem(m[1])],
-    ['GET', /^\/api\/products\/(\d{8,14})$/, (_r, m) => repo.products.lookup(m[1])],
+    ['GET', /^\/api\/products\/(\d{8,14})$/, async (_r, m) => {
+      // 前にこのアプリで登録した名前があれば一緒に返す（ネットの商品データベースより優先して使う）
+      const [p, learnedName] = await Promise.all([repo.products.lookup(m[1]), repo.barcodeName(m[1])]);
+      return { ...p, learnedName };
+    }],
     ['GET', /^\/api\/history$/, (_r, _m, url) => repo.history(url.searchParams.get('limit'))],
     ['GET', /^\/api\/settings$/, () => repo.getSettings()],
     ['PUT', /^\/api\/settings$/, async (req) => repo.updateSettings(await readJson(req))],
