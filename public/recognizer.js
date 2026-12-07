@@ -266,7 +266,9 @@
       const k0 = Math.max(0.3, Math.min(3, 300 / bw)); // バーコード幅 ≒ 300px に（文字が 25〜40px 程度になる）
       // 文字の大きさはラベルによって違うので、期限が読めなければ半分の大きさでもう一度
       let r = [];
-      for (const k of [k0, k0 * 0.5]) {
+      const scales = [k0];
+      for (let a = 0; a < scales.length && a < 2; a++) {
+        const k = scales[a];
         const cw = Math.round((L + R) * bw * k), ch = Math.round((U + D) * bw * k);
         const c = document.createElement('canvas');
         c.width = cw; c.height = ch;
@@ -289,8 +291,10 @@
         });
         release(img);
         r = r.concat(got);
-        // 何かしら読めていれば（期限の無いラベルでも）やり直さない。ほぼ読めなかったときだけ縮小して再挑戦
-        if (got.some((x) => x.confidence > 0.7 && x.text.length >= 2)) break;
+        // ほぼ何も読めなかった → 文字が大きすぎる可能性があるので縮小して再挑戦
+        // 文字は読めたが日付が無い → 日付の印字が小さい可能性があるので拡大して再挑戦（期限の無いラベルでは1回余計にかかる）
+        if (!got.some((x) => x.confidence > 0.7 && x.text.length >= 2)) scales.push(k * 0.5);
+        else if (!got.some((x) => DATEISH.test(x.text))) scales.push(Math.min(3, k * 1.7));
         check(signal);
       }
       out.push(...r);

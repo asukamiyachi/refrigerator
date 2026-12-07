@@ -37,6 +37,7 @@ function score(run, results) {
     dateTruth: 0, dateHit: 0, dateFalse: 0,
     pairPred: 0, pairCorrect: 0, pairWrong: 0,
     itemsTruth: 0, itemsMissed: 0,
+    nameOk: 0, nameBad: 0, nameNone: 0,
     auto: 0, autoWrong: 0, autoLonger: 0, unreadableAuto: 0,
     times: [], perScenario: {},
   };
@@ -79,6 +80,13 @@ function score(run, results) {
     }
     m.pairPred += predPairs.length; m.pairCorrect += correct; m.pairWrong += predPairs.length - correct;
     sc.pairs += predPairs.length; sc.correct += correct; sc.truth += truthPairs.length;
+
+    // 商品名（バーコードで正解の商品と結びつく候補について）
+    for (const c of cands.filter((x) => x.barcode)) {
+      const i = t.items.find((x) => x.barcode === c.barcode);
+      if (!i) continue;
+      if (!c.name) m.nameNone++; else if (c.name === i.name) m.nameOk++; else m.nameBad++;
+    }
 
     // 未認識：JANも期限も取れなかった商品
     m.itemsTruth += t.items.length;
@@ -124,11 +132,14 @@ function report() {
     lines.push(`実行環境: ${meta.ua.replace(/\s+/g, ' ').slice(0, 120)} / コア${meta.cores} / 低性能モード ${meta.lowEnd ? 'あり' : 'なし'} / ${meta.at}`, '');
     lines.push('| 指標 | 値 |', '| --- | --- |');
     lines.push(`| バーコード認識率 | ${pct(m.barcodeHit, m.barcodeTruth)}（${m.barcodeHit}/${m.barcodeTruth}） |`);
+    const ok = Object.entries(m.perScenario).filter(([k]) => k !== 'unreadable').reduce((a, [, x]) => [a[0] + x.bcHit, a[1] + x.bcTruth], [0, 0]);
+    lines.push(`| バーコード認識率（強いぼかしの画像を除く） | ${pct(ok[0], ok[1])}（${ok[0]}/${ok[1]}） |`);
     lines.push(`| バーコード誤認識（正解に無い値） | ${m.barcodeFalse}件 |`);
     lines.push(`| 期限 完全一致率 | ${pct(m.dateHit, m.dateTruth)}（${m.dateHit}/${m.dateTruth}） |`);
     lines.push(`| 期限 誤読（正解に無い日付） | ${m.dateFalse}件 |`);
     lines.push(`| 商品と期限の対応付け正解率 | ${pct(m.pairCorrect, m.pairPred)}（${m.pairCorrect}/${m.pairPred}） |`);
     lines.push(`| 誤った対応付け | ${m.pairWrong}件 |`);
+    lines.push(`| 商品名 正解 / 誤り / 空欄 | ${m.nameOk} / ${m.nameBad} / ${m.nameNone}（名前の誤りはすべて「要確認」） |`);
     lines.push(`| 未認識率（JAN・名前とも取れなかった商品） | ${pct(m.itemsMissed, m.itemsTruth)}（${m.itemsMissed}/${m.itemsTruth}） |`);
     lines.push(`| 自動確定の件数 | ${m.auto}件 |`);
     lines.push(`| 誤った自動確定（無根拠な自動確定） | ${m.autoWrong}件（うち正解より長い期限 ${m.autoLonger}件、読めない画像での自動確定 ${m.unreadableAuto}件） |`);

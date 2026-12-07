@@ -352,10 +352,10 @@ function drawCapture() {
       const b = c.box;
       const d = c.dateBox;
       // 商品（バーコード・名前）の枠と、その商品に結びつけた期限の枠を同じ番号で示す
-      return `<div class="det-box ${c.status === 'auto' ? '' : 'check'}" style="--k:${k};left:${b.x * 100}%;top:${b.y * 100}%;width:${Math.max(b.w * 100, 4)}%;height:${Math.max(b.h * 100, 3)}%"><span class="det-label"><i>${k + 1}</i>${esc(c.name || (c.barcode ? 'バーコード' : '日付'))}</span></div>`
-        + (d && d !== b && (d.x !== b.x || d.y !== b.y) ? `<div class="det-box date ${c.status === 'auto' ? '' : 'check'}" style="--k:${k};left:${d.x * 100}%;top:${d.y * 100}%;width:${Math.max(d.w * 100, 4)}%;height:${Math.max(d.h * 100, 2.5)}%"><span class="det-label"><i>${k + 1}</i>期限</span></div>` : '');
+      return `<div class="det-box ${c.status === 'auto' ? '' : 'check'}" style="--k:${k};left:${b.x * 100}%;top:${b.y * 100}%;width:${Math.max(b.w * 100, 4)}%;height:${Math.max(b.h * 100, 3)}%"><span class="det-label" aria-label="${k + 1}番 ${esc(c.name || (c.barcode ? 'バーコード' : '日付'))}"><i>${k + 1}</i><em>${esc(c.name || (c.barcode ? 'バーコード' : '日付'))}</em></span></div>`
+        + (d && d !== b && (d.x !== b.x || d.y !== b.y) ? `<div class="det-box date ${c.status === 'auto' ? '' : 'check'}" style="--k:${k};left:${d.x * 100}%;top:${d.y * 100}%;width:${Math.max(d.w * 100, 4)}%;height:${Math.max(d.h * 100, 2.5)}%"><span class="det-label" aria-label="${k + 1}番の期限"><i>${k + 1}</i></span></div>` : '');
     }).join('');
-    stage = `<div class="photo-wrap ${cur.state === 'recognizing' ? 'scanning' : ''}"><img src="${esc(cur.url)}" alt="選んだ写真 ${cap.current + 1}枚目">${boxes}<span class="scanline"></span></div>`;
+    stage = `<div class="photo-wrap ${cur.state === 'recognizing' ? 'scanning' : ''} ${(cur.candidates || []).length > 2 ? 'many' : ''}"><img src="${esc(cur.url)}" alt="選んだ写真 ${cap.current + 1}枚目">${boxes}<span class="scanline"></span></div>`;
   }
 
   const dot = { uploading: 'wait', ready: '', recognizing: 'wait', done: 'ok', error: 'ng' };
@@ -524,7 +524,7 @@ actions['cap-recognize'] = async (opt = {}) => {
   const tick = setInterval(() => {
     const el = document.querySelector('.cap-main .cap-step');
     const cur = list.find((p) => p.state === 'recognizing');
-    if (el && cur) el.textContent = `${list.indexOf(cur) + 1}/${list.length}枚 ${({ wait: '準備中', decode: '写真を開いています', scan: 'バーコードと文字を探しています', match: '期限と商品を照らし合わせ中' })[cur.step] || '読み取り中'}`;
+    if (el && cur) el.textContent = `${list.indexOf(cur) + 1}/${list.length}枚 ${({ wait: '準備中', decode: '写真を開く', scan: '読み取り中', match: '照らし合わせ' })[cur.step] || '読み取り中'}`;
   }, 250);
   try {
     for (const p of list) {

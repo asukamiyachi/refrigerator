@@ -313,6 +313,7 @@ test('期限の書き方（区切りなし・令和・OCRの誤り）と、期�
   assert.deepEqual(d('製造日 26.12.01'), []); // 製造日は期限ではない
   assert.equal(findDates('製造日 26.12.01 賞味期限 26.12.10', '2026-12-07').find((x) => x.kind === 'expiry').date, '2026-12-10');
   assert.deepEqual(d('LOT 261210'), []);
+  assert.deepEqual(d('賞味期限 26ー12ー10'), ['2026-12-10']);
   assert.deepEqual(d('価格 1,280円'), []);
   assert.equal(validBarcode('4902720152341'), true);
   assert.equal(validBarcode('4902720152342'), false); // チェックデジット違い
@@ -322,6 +323,8 @@ test('期限の書き方（区切りなし・令和・OCRの誤り）と、期�
 test('対応付け：同じJANの別個体・距離の上限・曖昧なときは要確認', () => {
   const box = (x, y, w = 0.12, h = 0.04) => ({ x, y, w, h });
   // 同じ牛乳（同じJAN）が2本、期限が違う
+  // 長音のある食材名（ヨーグルト）も名前として読める
+  assert.equal(buildCandidates({ barcodes: [], texts: [{ text: 'ヨーグルト', confidence: 0.9, box: box(0.1, 0.1) }] }, () => null, '2026-12-07')[0].name, 'ヨーグルト');
   const two = buildCandidates({
     barcodes: [{ value: '4902720152341', box: box(0.1, 0.3) }, { value: '4902720152341', box: box(0.6, 0.3) }],
     texts: [

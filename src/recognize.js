@@ -17,7 +17,8 @@ function normalize(s) {
     .replace(/[０-９Ａ-Ｚａ-ｚ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
     .replace(/[．。・･]/g, '.')
     .replace(/[／]/g, '/')
-    .replace(/[－ー―‐−]/g, '-')
+    .replace(/[－―‐−]/g, '-')
+    .replace(/(?<=\d)\s*ー\s*(?=\d)/g, '-') // 長音「ー」は数字に挟まれたときだけ区切り（ヨーグルトの「ー」は残す）
     .replace(/[：]/g, ':')
     .replace(/\s+/g, ' ');
 }
@@ -178,13 +179,27 @@ const MAX_LINK = 0.2;
 // 2番目に近い商品との差がこれより小さいと「どちらの商品の期限か曖昧」
 const AMBIGUOUS_RATIO = 1.35;
 // 商品名の文字とバーコードを同じ商品とみなす最大の距離
-const NAME_LINK = 0.3;
+const NAME_LINK = 0.18;
+
+/** 横方向の重なり（a の幅に対する割合が ratio 以上か、または中心が離れていないか） */
+function xOverlap(a, b, ratio) {
+  const o = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x));
+  return o / Math.max(1e-6, Math.min(a.w, b.w)) >= ratio || Math.abs(center(a).x - center(b).x) < Math.max(a.w, b.w) * 0.8;
+}
 
 /** カタログの食材名をテキスト中から探す（長い名前を優先） */
+/** OCRがカタカナを似た漢字に読み違えたものを直す（八ム→ハム、力レー→カレー など。カタカナの隣にあるときだけ） */
+function fixKana(s) {
+  const map = { 八: 'ハ', 力: 'カ', 工: 'エ', 口: 'ロ', 夕: 'タ', 卜: 'ト', 二: 'ニ', 一: 'ー', 才: 'オ', 千: 'チ', 三: 'ミ' };
+  return s.replace(/[八力工口夕卜二一才千三](?=[\u30a0-\u30ff])|(?<=[\u30a0-\u30ff])[八力工口夕卜二一才千三]/g, (c) => map[c]);
+}
+const noBar = (s) => s.replace(/[ー-]/g, '');
 function findFoodNames(text) {
   const hits = [];
+  text = fixKana(text);
   for (const f of FOODS) {
-    const alias = [...f.names].sort((a, b) => b.length - a.length).find((a) => a.length >= 2 && text.includes(a));
+    // 長音の抜け（ヨグルト）も同じとみなす
+    const alias = [...f.names].sort((a, b) => b.length - a.length).find((a) => a.length >= 2 && (text.includes(a) || (noBar(a).length >= 3 && noBar(text).includes(noBar(a)))));
     if (alias) hits.push({ food: f, alias });
   }
   return hits;
@@ -227,6 +242,9 @@ function buildCandidates(raw, lookupBarcode = () => null, today = dates.today())
     if (nameUsed.has(ni) || itemNamed.has(ii)) continue;
     nameUsed.add(ni); itemNamed.add(ii);
     const it = items[ii], n = names[ni];
+    // 別の商品（バーコード）もほぼ同じ近さにある名前は、どちらの名前か分からない
+    const mine = gap(n.box, it.box);
+    if (items.some((o, k) => k !== ii && o.barcode && gap(n.box, o.box) < Math.max(mine, 0.015) * AMBIGUOUS_RATIO)) it.nameAmbiguous = true;
     if (it.name && it.name !== n.food.name) it.barcodeConflict = it.name; // 覚えている名前と写っている文字が違う
     it.food = n.food; it.name = n.food.name; it.nameSource = 'text'; it.nameEvidence = n.text;
     it.nameBox = n.box;
@@ -237,7 +255,7 @@ function buildCandidates(raw, lookupBarcode = () => null, today = dates.today())
   names.forEach((n, ni) => items.forEach((it, ii) => {
     if (nameUsed.has(ni) || itemNamed.has(ii) || !it.barcode) return;
     const d = gap(n.box, it.box);
-    if (d < NAME_LINK * 1.6 && xo(n.box, it.box) > 0.5) pairs2.push([d, ni, ii]);
+    if (d < 0.48 && xo(n.box, it.box) > 0.5) pairs2.push([d, ni, ii]); // 横位置が重なる縦並びだけ、遠くても結ぶ
   }));
   pairs2.sort((a, b) => a[0] - b[0]);
   for (const [, ni, ii] of pairs2) {
@@ -251,6 +269,21 @@ function buildCandidates(raw, lookupBarcode = () => null, today = dates.today())
     it.food = n.food; it.name = n.food.name; it.nameSource = 'text'; it.nameEvidence = n.text;
     it.nameBox = n.box;
   }
+  // 3回目：カタログに無い商品名（豆腐・ウインナーなど）。バーコードの上にある一番大きな文字を「名前の候補」にする（必ず要確認）
+  for (const it of items) {
+    if (it.name || !it.barcode) continue;
+    const cands = texts.filter((t) => {
+      const s = normalize(t.text).trim();
+      if ((t.confidence ?? 0) < 0.8 || s.length < 2 || s.length > 20) return false;
+      if (EXPIRY_WORD.test(s) || NOT_EXPIRY.test(s) || /\d{2}/.test(s)) return false; // 期限・製造日・数字の行は名前にしない
+      if (!/[\u3040-\u30ff\u4e00-\u9fff]{2}/.test(s)) return false; // 日本語の文字が2つ以上
+      return gap(t.box, it.box) < NAME_LINK && center(t.box).y < it.box.y;
+    });
+    // 他の商品のほうが近い文字は使わない
+    const mine = cands.filter((t) => !items.some((o) => o !== it && o.barcode && gap(t.box, o.box) < gap(t.box, it.box)));
+    const best = mine.sort((a, b) => b.box.h - a.box.h)[0];
+    if (best) { it.name = fixKana(normalize(best.text).trim()); it.nameSource = 'label'; it.nameEvidence = best.text; it.nameBox = best.box; }
+  }
   names.forEach((n, ni) => {
     if (nameUsed.has(ni)) return;
     items.push({ food: n.food, name: n.food.name, nameSource: 'text', nameEvidence: n.text, box: n.box, barcode: '' });
@@ -261,9 +294,12 @@ function buildCandidates(raw, lookupBarcode = () => null, today = dates.today())
   texts.forEach((t, i) => {
     // 「消費期限」などの言葉は同じ行か、すぐ上（または左）の行にあることが多い
     const near = texts.filter((u, j) => j !== i && gap(u.box, t.box) < Math.max(t.box.h, 0.015) * 1.6 && center(u.box).y <= center(t.box).y + t.box.h * 0.3);
-    const nearType = near.map((u) => expiryTypeIn(u.text)).find(Boolean) || null;
-    const nearWord = near.some((u) => EXPIRY_WORD.test(normalize(u.text)));
-    const nearNot = near.some((u) => NOT_EXPIRY.test(normalize(u.text)) && !EXPIRY_WORD.test(normalize(u.text)));
+    // 一番近い行の言葉を優先する（「製造日」の行と「賞味期限」の行が両方上にあるとき、すぐ上の「賞味期限」を採る）
+    near.sort((a, b) => gap(a.box, t.box) - gap(b.box, t.box));
+    const closest = near.find((u) => EXPIRY_WORD.test(normalize(u.text)) || NOT_EXPIRY.test(normalize(u.text)));
+    const nearWord = !!closest && EXPIRY_WORD.test(normalize(closest.text));
+    const nearNot = !!closest && !nearWord;
+    const nearType = (nearWord && expiryTypeIn(closest.text)) || null;
     // 「賞味期限」が上の行にあり、この行が日付だけ（20270102 など）のときは、言葉が同じ行にあるものとして読む
     const parsed = nearWord && !nearNot && !EXPIRY_WORD.test(normalize(t.text)) ? findDates(`期限 ${t.text}`, today) : findDates(t.text, today);
     for (const d of parsed) {
@@ -309,6 +345,10 @@ function buildCandidates(raw, lookupBarcode = () => null, today = dates.today())
       // 近くの商品がすでに別の日付を持っている → 候補が2つ。安全のため早い方を採用して要確認
       const it = items[near[2]];
       if (it.date && it.date.date !== d.date) {
+        // 片方が末尾の欠けた読み（26.12.2）で、もう片方がその続きを含む完全な読み（26.12.25）なら、完全な方を使う
+        const cut = (a, b) => a.truncated && !b.truncated && a.date.slice(0, 8) === b.date.slice(0, 8) && String(+b.date.slice(8)).startsWith(String(+a.date.slice(8)));
+        if (cut(it.date, d)) { it.date = d; return; }
+        if (cut(d, it.date)) return;
         if (d.date < it.date.date) { it.altDates = [...(it.altDates || []), it.date]; it.date = d; }
         else it.altDates = [...(it.altDates || []), d];
       }
@@ -326,6 +366,8 @@ function buildCandidates(raw, lookupBarcode = () => null, today = dates.today())
 function shape(c, today) {
   const warnings = [];
   if (!c.name) warnings.push(c.barcode ? 'バーコードは読めましたが商品名が分かりません（初回は手入力してください。次回から自動で入ります）' : '食材名を読み取れませんでした');
+  if (c.nameAmbiguous) warnings.push('商品名が隣の商品のものかもしれません。確認してください');
+  if (c.nameSource === 'label') warnings.push(`商品名はラベルの文字「${c.nameEvidence}」から入れました。合っているか確認してください`);
   if (c.barcodeConflict) warnings.push(`このバーコードは以前「${c.barcodeConflict}」で登録されています`);
   if (c.altValues?.length) warnings.push(`バーコードが別の数字（${c.altValues.join('、')}）にも読めました。数字を確認してください`);
   let expiryDate = '';
@@ -350,7 +392,7 @@ function shape(c, today) {
     warnings.push('期限の日付が見つかりませんでした（入力してください）');
   }
   if (expiryTypeSource === 'default') warnings.push('期限の種類（消費／賞味）は読み取れなかったため初期値です');
-  const certain = !!c.name && dateSource === 'ocr' && !risky && !c.altValues?.length && expiryTypeSource === 'ocr' && !c.barcodeConflict && expiryDate >= today;
+  const certain = !!c.name && c.nameSource !== 'label' && !c.nameAmbiguous && dateSource === 'ocr' && !risky && !c.altValues?.length && expiryTypeSource === 'ocr' && !c.barcodeConflict && expiryDate >= today;
   return {
     name: c.name,
     nameSource: c.nameSource,
