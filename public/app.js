@@ -41,12 +41,65 @@ async function api(method, url, body, isRaw = false) {
 }
 
 let toastTimer;
-function toast(msg, isError = false) {
+/** 下に出る通知。undo を渡すと「元に戻す」ボタン付き */
+function toast(msg, isError = false, undo = null) {
   const t = document.getElementById('toast');
-  t.textContent = msg;
-  t.className = 'toast show' + (isError ? ' error' : '');
+  t.innerHTML = `<span>${esc(msg)}</span>${undo ? `<button type="button">${esc(undo.label)}</button>` : ''}`;
+  t.className = 'toast' + (isError ? ' error' : '');
+  void t.offsetWidth; // アニメーションをやり直す
+  t.classList.add('show');
+  if (undo) t.querySelector('button').onclick = () => { t.className = 'toast'; undo.run().catch((e) => toast(e.message, true)); };
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => (t.className = 'toast'), isError ? 5000 : 2600);
+  toastTimer = setTimeout(() => (t.className = 'toast'), isError ? 5000 : undo ? 5000 : 2400);
+}
+
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/** 要素をふわっと縮めて消す */
+function vanish(el) {
+  if (!el || reduceMotion) return Promise.resolve();
+  return el.animate([{ transform: 'scale(1)', opacity: 1 }, { transform: 'scale(.6) translateY(-12px)', opacity: 0 }], { duration: 280, easing: 'cubic-bezier(.5,0,.75,0)', fill: 'forwards' }).finished;
+}
+
+/** 使い切ったときの小さな紙吹雪 */
+function celebrate(el) {
+  if (reduceMotion) return;
+  const r = el.getBoundingClientRect();
+  const colors = ['#23977a', '#f7c948', '#e5534b', '#8f6fdc', '#7fd3b4'];
+  for (let i = 0; i < 18; i++) {
+    const p = document.createElement('i');
+    p.className = 'confetti';
+    p.style.cssText = `left:${r.left + r.width / 2}px;top:${r.top + r.height / 3}px;background:${colors[i % 5]}`;
+    document.body.appendChild(p);
+    const a = (Math.PI * 2 * i) / 18, d = 50 + Math.random() * 50;
+    p.animate([{ transform: 'translate(0,0) rotate(0)', opacity: 1 }, { transform: `translate(${Math.cos(a) * d}px,${Math.sin(a) * d - 30}px) rotate(${Math.random() * 540}deg)`, opacity: 0 }],
+      { duration: 700 + Math.random() * 300, easing: 'cubic-bezier(.2,.7,.3,1)' }).finished.then(() => p.remove());
+  }
+}
+
+/** 数字をカウントアップ表示 */
+function countUp(root) {
+  root.querySelectorAll('[data-count]').forEach((el) => {
+    const to = Number(el.dataset.count);
+    if (reduceMotion || to === 0) { el.textContent = to; return; }
+    const start = performance.now();
+    const step = (now) => {
+      const k = Math.min(1, (now - start) / 650);
+      el.textContent = Math.round(to * (1 - Math.pow(1 - k, 3)));
+      if (k < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  });
+}
+
+/** 画面が切り替わったときの登場アニメーション（子要素を少しずつずらして表示） */
+function enter(root) {
+  [...root.children].forEach((el, i) => el.style.setProperty('--i', i));
+  root.querySelectorAll('.rail > *').forEach((el, i) => el.style.setProperty('--j', Math.min(i, 8)));
+  root.classList.remove('enter');
+  void root.offsetWidth;
+  root.classList.add('enter');
+  countUp(root);
 }
 
 const STORAGE_LABEL = { fridge: '冷蔵', freezer: '冷凍', pantry: '常温' };
@@ -150,12 +203,16 @@ async function route() {
     else a.removeAttribute('aria-current');
   });
   const token = (route.token = (route.token || 0) + 1);
-  $main.innerHTML = '<div class="loading-page" role="status"><img src="/img/mon-green.png" alt="" width="120"><p>読み込み中…</p></div>';
+  // 読み込みが遅いときだけ「読み込み中」を出す（ちらつき防止）
+  const slow = setTimeout(() => { if (token === route.token) $main.innerHTML = '<div class="loading-page" role="status"><img src="/img/mon-green.png" alt="" width="110"><p>読み込み中…</p></div>'; }, 300);
   try {
     await pages[page](params, () => token === route.token);
+    if (token === route.token && route.lastPage !== page) enter($main);
+    else if (token === route.token) countUp($main);
   } catch (e) {
     if (token === route.token) $main.innerHTML = renderError(e);
   }
+  clearTimeout(slow);
   if (route.lastPage !== page) {
     window.scrollTo(0, 0);
     $main.focus({ preventScroll: true });
@@ -189,65 +246,48 @@ route();
 
 // ============ ホーム ============
 
+/** 食材カード（写真のように大きく見せる。急ぎ度で背景色が変わる） */
+function foodCard(it, opts = {}) {
+  const urgent = it.status === 'active' || !it.status ? it.urgency : 'done';
+  return `<button class="fcard tone-${urgent} ${opts.cls || ''}" data-action="${opts.action || 'open-item'}" data-id="${it.id}" ${opts.attrs || ''}
+      aria-label="${esc(it.name)}、${esc(opts.badge || badgeText(it))}">
+    <span class="fcard-photo">${foodImg(it, 'fcard-img')}<span class="badge u-${opts.badgeCls || it.urgency}">${esc(opts.badge || badgeText(it))}</span></span>
+    <span class="fcard-name">${esc(it.name)}</span>
+    <span class="fcard-sub">${opts.sub ?? md(it.expiryDate)}</span>
+  </button>`;
+}
+
 async function renderHome(_p, alive) {
   const s = await api('GET', '/api/summary');
   if (!alive()) return;
   TODAY = s.today;
   const c = s.counts;
-  const picks = [...s.expired, ...s.dueToday, ...s.dueTomorrow, ...s.soon].slice(0, 6);
-
-  const pickHtml = picks.length
-    ? `<div class="pick-row">${picks.map((it) => {
-        const m = monster(it);
-        return `<button class="card pick" data-action="open-item" data-id="${it.id}" aria-label="${esc(it.name)}の詳細（${esc(badgeText(it))}）">
-          <span class="badge u-${it.urgency}">${esc(badgeText(it))}</span>
-          ${foodImg(it)}
-          <h3>${esc(it.name)}</h3>
-          <span class="date">${ICON.cal}<span>${EXPIRY_LABEL[it.expiryType]}：${relLabel(it)}<br>（${md(it.expiryDate)}）</span></span>
-          <span class="tip"><img src="/img/${m.img}" alt=""><span class="bubble ${m.cls}">${esc(m.tip)}</span></span>
-        </button>`;
-      }).join('')}</div>`
-    : `<div class="card empty"><img src="/img/mon-green.png" alt=""><p>${c.total ? `${s.settings.soonDays}日以内に期限が来る食材はありません。えらい！` : 'まだ食材が登録されていません。<br>写真を選ぶか、手入力で登録しよう！'}</p>
-        ${c.total ? '' : '<a class="btn btn-primary" href="#/capture">食材を登録する</a>'}</div>`;
-
-  const recentHtml = s.recent.length
-    ? `<div class="card recent">${s.recent.map((it) => `<a href="#" data-action="open-item" data-id="${it.id}">${foodImg(it, '')}<strong>${esc(it.name)}</strong><span>登録：${fmtTime(it.createdAt)}</span>${ICON.chev}</a>`).join('')}</div>`
-    : '<div class="card empty"><p>最近登録した食材はありません</p></div>';
+  const picks = [...s.expired, ...s.dueToday, ...s.dueTomorrow, ...s.soon].slice(0, 8);
 
   $main.innerHTML = `
     <h1 class="sr-only">ホーム</h1>
-    <section class="card stats" aria-label="食材の状況">
-      <a class="stat" href="#/today"><span class="stat-label" style="background:var(--red-soft);color:#c23d33">今日使うべき</span>
-        <span class="stat-body"><img src="/img/mon-red.png" alt=""><span class="stat-num ${String(c.useToday).length > 1 ? 'long' : ''}" style="color:var(--red)">${c.useToday}</span><span class="stat-unit">品</span></span></a>
-      <a class="stat" href="#/stock?due=soon"><span class="stat-label" style="background:var(--yellow-soft);color:#9b6a00">期限注意</span>
-        <span class="stat-body"><img src="/img/mon-yellow.png" alt=""><span class="stat-num ${String(c.caution).length > 1 ? 'long' : ''}" style="color:var(--orange)">${c.caution}</span><span class="stat-unit">品</span></span></a>
-      <a class="stat" href="#/stock?storage=all"><span class="stat-label" style="background:var(--purple-soft);color:#6b4fcf">登録食材</span>
-        <span class="stat-body"><img src="/img/mon-purple.png" alt=""><span class="stat-num ${String(c.total).length > 1 ? 'long' : ''}" style="color:var(--purple)">${c.total}</span><span class="stat-unit">品</span></span></a>
+    <section class="stats card" aria-label="食材の状況">
+      <a class="stat" href="#/today"><img src="/img/mon-red.png" alt=""><span><b class="num" data-count="${c.useToday}" style="color:var(--red)">0</b><small>今日使う</small></span></a>
+      <a class="stat" href="#/stock?due=soon"><img src="/img/mon-yellow.png" alt=""><span><b class="num" data-count="${c.caution}" style="color:var(--orange)">0</b><small>もうすぐ</small></span></a>
+      <a class="stat" href="#/stock?storage=all"><img src="/img/mon-purple.png" alt=""><span><b class="num" data-count="${c.total}" style="color:var(--purple)">0</b><small>在庫</small></span></a>
     </section>
-    ${c.expired ? `<p class="lead" style="margin-top:8px">※「今日使うべき」には期限切れの ${c.expired}品 を含みます。「期限注意」は明日〜${s.settings.soonDays}日以内です。</p>` : ''}
 
     <div class="big-actions">
-      <a class="big-btn teal" href="#/capture"><img src="/img/mon-camera.png" alt=""><span><strong>一括登録</strong><small>写真を選んで<br>まとめて読み取り</small></span></a>
-      <a class="big-btn purple" href="#/stock"><img src="/img/food-generic.png" alt="" style="width:clamp(52px,14vw,76px);margin-left:8px"><span><strong>在庫を見る</strong><small>登録した食材の<br>一覧・期限を確認</small></span></a>
+      <a class="big-btn teal" href="#/capture"><img src="/img/mon-camera.png" alt=""><strong>登録する</strong></a>
+      <a class="big-btn purple" href="#/stock"><img src="/img/food-generic.png" alt=""><strong>在庫を見る</strong></a>
     </div>
 
-    <div class="home-cols">
-      <section aria-labelledby="h-pick">
-        <div class="section-head">
-          <h2 class="section-title" id="h-pick"><span class="ico">${ICON.fork}</span>今日のおすすめ${ICON.spark}</h2>
-          <img src="/img/mon-chef-small.png" alt="" style="width:110px;margin:-40px 0 -14px">
-        </div>
-        <p class="section-sub">期限が近い食材です。早めに使いきりましょう！</p>
-        ${pickHtml}
-      </section>
-      <section aria-labelledby="h-recent">
-        <div class="section-head">
-          <h2 class="section-title" id="h-recent"><span class="ico">${ICON.list}</span>最近の登録</h2>
-          <a class="link-pill" href="#/stock?storage=all&sort=created">すべて見る${ICON.chev}</a>
-        </div>
-        ${recentHtml}
-      </section>
-    </div>`;
+    <section class="block" aria-labelledby="h-pick">
+      <div class="block-head"><h2 id="h-pick">早めに使いたい</h2>${picks.length ? `<a class="more" href="#/today">今日の画面${ICON.chev}</a>` : ''}</div>
+      ${picks.length
+        ? `<div class="rail">${picks.map((it) => foodCard(it)).join('')}</div>`
+        : `<div class="empty-inline"><img src="/img/mon-green.png" alt=""><p>${c.total ? '急ぐ食材はありません' : 'まだ食材がありません'}</p>${c.total ? '' : '<a class="btn btn-primary btn-sm" href="#/capture">登録する</a>'}</div>`}
+    </section>
+
+    ${s.recent.length ? `<section class="block" aria-labelledby="h-recent">
+      <div class="block-head"><h2 id="h-recent">最近の登録</h2><a class="more" href="#/stock?storage=all&sort=created">すべて${ICON.chev}</a></div>
+      <div class="rail rail-sm">${s.recent.map((it) => foodCard(it, { cls: 'sm', badge: STORAGE_LABEL[it.storage], badgeCls: 'store', sub: fmtTime(it.createdAt).replace('今日 ', '') })).join('')}</div>
+    </section>` : ''}`;
 }
 
 // ============ 一括撮影（画像の選択と認識） ============
@@ -276,7 +316,7 @@ function drawCapture() {
 
   let viewer;
   if (!cur) {
-    viewer = `<div class="viewer-empty"><img src="/img/mon-camera-big.png" alt=""><p>食材やラベルの写真を選んでね<br><small>ここにドラッグ＆ドロップもできます</small></p></div>`;
+    viewer = `<div class="viewer-empty"><img src="/img/mon-camera-big.png" alt=""><p>ラベルの写真を選んでね</p></div>`;
   } else if (cur.state === 'uploading') {
     viewer = `<div class="viewer-empty" role="status"><img src="/img/mon-camera-big.png" alt="" class="bobbing"><p>アップロード中…</p></div>`;
   } else {
@@ -297,42 +337,40 @@ function drawCapture() {
     </div>`).join('');
 
   let status = '';
-  if (!rec.ok) status = `<div class="error-box" role="alert" style="margin-top:10px"><img src="/img/mon-yellow.png" alt=""><div>画像認識は使えません：${esc(rec.reason)}<br><small>手入力での登録はできます。</small></div></div>`;
+  if (!rec.ok) status = `<div class="note-chip" role="note">${ICON.info}写真の読み取りはこの環境では使えません。手入力で登録できます</div>`;
   else if (cur?.state === 'error') status = `<div class="error-box" role="alert" style="margin-top:10px"><img src="/img/mon-red.png" alt=""><div>${esc(cur.error)}</div></div>`;
   else if (cur?.state === 'done' && cur.candidates.length === 0) status = `<div class="error-box" role="status" style="margin-top:10px;background:#fff2dc;color:#8a4a00"><img src="/img/mon-yellow.png" alt=""><div>この写真からは食材名・バーコード・日付を見つけられませんでした。<br><small>ラベルが大きく写るように撮った写真を使うか、手入力してください。</small></div></div>`;
 
   $main.innerHTML = `
     <div class="back-row">
       <a class="back-btn" href="#/home">${ICON.back.replace('<svg', '<svg width="18" height="18" style="fill:none;stroke:currentColor;stroke-width:3"')}戻る</a>
-      <h1 class="page-title"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" style="fill:none;stroke:var(--teal);stroke-width:2.2"><path d="M4 8.5h3l1.8-2.5h6.4L17 8.5h3v11H4z"/><circle cx="12" cy="13.5" r="3.4"/></svg>一括登録${ICON.spark}</h1>
+      <h1 class="page-title"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" style="fill:none;stroke:var(--teal);stroke-width:2.2"><path d="M4 8.5h3l1.8-2.5h6.4L17 8.5h3v11H4z"/><circle cx="12" cy="13.5" r="3.4"/></svg>登録</h1>
     </div>
-    <div class="speech purple"><img src="/img/mon-camera-big.png" alt=""><p>まとめて選ぶとラクだよ！</p></div>
-    <div class="capture-cols">
+        <div class="capture-cols">
       <div>
         <div class="viewer" id="viewer" aria-live="polite">
           <span class="corner c1"></span><span class="corner c2"></span><span class="corner c3"></span><span class="corner c4"></span>
           ${viewer}
-          <div class="viewer-note">${ICON.barcode}バーコードと期限ラベルを<mark>${rec.ok ? 'このMacで自動' : '手入力'}</mark>で読み取ります</div>
+          ${rec.ok ? `<div class="viewer-note">${ICON.barcode}バーコードと期限を自動で読み取り</div>` : ''}
         </div>
         ${status}
       </div>
       <div>
         <div class="section-head" style="margin-top:14px">
-          <h2 class="section-title" style="font-size:19px">${ICON.gallery.replace('<svg', '<svg width="30" height="30" style="fill:none;stroke:var(--teal);stroke-width:2"')}選んだ写真（${photos.length}枚）</h2>
+          <h2 class="block-title">写真 ${photos.length}</h2>
         </div>
-        ${photos.length ? `<div class="thumbs">${thumbs}</div>` : '<p class="lead">まだ写真がありません。</p>'}
+        ${photos.length ? `<div class="thumbs">${thumbs}</div>` : ''}
         <input type="file" id="file-input" accept="image/*" multiple hidden>
         <div class="capture-controls">
-          <button class="tool-btn" data-action="cap-pick">${ICON.gallery}写真を選ぶ</button>
+          <button class="tool-btn" data-action="cap-pick">${ICON.gallery}写真</button>
           <button class="tool-btn" data-action="manual-add">${ICON.pencil}手入力</button>
           <button class="shutter" data-action="cap-pick" aria-label="写真を選ぶ（カメラ撮影は未対応のため画像ファイルを選びます）">${ICON.camera}</button>
-          <button class="tool-btn extra" data-action="cap-clear" ${photos.length ? '' : 'disabled'}>${ICON.trash}全部消す</button>
+          <button class="tool-btn extra" data-action="cap-clear" ${photos.length ? '' : 'disabled'}>${ICON.trash}クリア</button>
         </div>
         <div class="bottom-actions">
-          <button class="btn btn-primary" data-action="cap-recognize" ${!photos.length || busy || !rec.ok ? 'disabled' : ''}>${busy ? '<span class="spinner"></span>読み取り中…' : 'まとめて読み取る'}</button>
-          <button class="btn btn-outline-purple" data-action="cap-review" ${recognizedCount || cap.review?.length ? '' : 'disabled'}>認識結果を見る${ICON.chev}</button>
+          <button class="btn btn-primary" data-action="cap-recognize" ${!photos.length || busy || !rec.ok ? 'disabled' : ''}>${busy ? '<span class="spinner"></span>読み取り中…' : '読み取る'}</button>
+          <button class="btn btn-outline-purple" data-action="cap-review" ${recognizedCount || cap.review?.length ? '' : 'disabled'}>結果${ICON.chev}</button>
         </div>
-        <p class="fixed-note" style="margin-top:10px">※ カメラの起動・撮影には対応していません。スマホで撮った写真などの画像ファイルを選んでください。写真はこのMacの中だけで処理され、外部には送信しません。</p>
       </div>
     </div>`;
 
@@ -494,27 +532,26 @@ function drawReview(errors = {}) {
         ${ev ? `<p class="evidence">${esc(ev)}</p>` : ''}
         ${warns.length || err ? `<ul class="warn-list">${err ? `<li class="err">${ICON.warn}${esc(err.message)}</li>` : ''}${warns.map((w) => `<li class="${w.startsWith('日付が過去') ? 'err' : ''}">${ICON.warn}${esc(w)}</li>`).join('')}</ul>` : ''}
       </div>
-      <button class="btn btn-sm btn-danger-outline cand-remove" data-action="rev-remove" data-i="${i}">${ICON.trash}この行を外す</button>
+      <button class="btn btn-sm btn-danger-outline cand-remove" data-action="rev-remove" data-i="${i}">${ICON.trash}外す</button>
     </article>`;
   }).join('');
 
   $main.innerHTML = `
     <div class="page-title-row">
       <a class="icon-back" href="#/capture" aria-label="一括登録に戻る">${ICON.back}</a>
-      <h1 class="page-title">認識結果の確認${ICON.spark}</h1>
+      <h1 class="page-title">確認</h1>
       <span class="count-pill">${rows.length}件</span>
     </div>
-    <p class="lead">選んだ写真から、以下の食材を見つけました。内容を確認・修正して、登録しましょう。</p>
-    <div class="speech"><img src="/img/mon-camera-big.png" alt=""><p>間違っていたら直してね！</p></div>
+    <div class="speech"><img src="/img/mon-camera-big.png" alt=""><p>違ったら直してね</p></div>
     <datalist id="food-names">${(catalog || []).map((c) => `<option value="${esc(c.name)}">`).join('')}</datalist>
     ${rows.length ? `<div class="cand-list">${list}</div>` : `<div class="card empty"><img src="/img/mon-yellow.png" alt=""><p>確認する食材がありません。<br>写真を読み取るか、手入力で追加してください。</p></div>`}
-    <button class="btn btn-outline btn-block" data-action="rev-add" style="margin-top:4px">${ICON.pencil}食材を手入力で追加</button>
+    <button class="btn btn-outline btn-block" data-action="rev-add" style="margin-top:4px">${ICON.pencil}追加</button>
     ${rawPhotos.length ? `<details class="raw-text" style="margin-top:12px"><summary>写真から読み取った文字をすべて見る（${rawPhotos.length}枚）</summary>
       ${rawPhotos.map((p) => `<pre>【写真${cap.photos.indexOf(p) + 1}】${p.raw.barcodes.length ? `\nバーコード：${esc(p.raw.barcodes.join('、'))}` : ''}\n${esc(p.raw.texts.join(' / ') || '（文字は見つかりませんでした）')}${p.raw.labels.length ? `\n画像分類：${esc(p.raw.labels.map((l) => `${l.label} ${Math.round(l.confidence * 100)}%`).join('、'))}` : ''}</pre>`).join('')}
       <p class="fixed-note">※ 商品名はバーコードだけでは分かりません（商品データベースを使っていないため）。一度登録したバーコードは名前を覚えて、次回から自動で入ります。</p></details>` : ''}
     <div class="card review-footer">
       <img src="/img/mon-purple.png" alt="">
-      <span class="cnt">登録する食材 <b>${rows.length}</b>品</span>
+      <span class="cnt"><b>${rows.length}</b>品</span>
       <button class="btn btn-primary" data-action="rev-submit" ${rows.length ? '' : 'disabled'}>登録する${ICON.chev}</button>
     </div>`;
 
@@ -623,9 +660,9 @@ async function drawStock(alive = () => true) {
   const tabs = ['fridge', 'freezer', 'pantry'].map((k) => `
     <button role="tab" class="storage-tab ${k}" aria-selected="${st.storage === k}" data-action="stock-storage" data-v="${k}">
       <img class="tab-mon" src="/img/${tabMon[k]}" alt="" style="${k === 'fridge' ? 'width:96px' : k === 'freezer' ? 'width:60px' : 'width:54px'}">
-      ${tabIcon[k]}${STORAGE_LABEL[k]}<span class="num">${counts[k]}品</span></button>`).join('');
+      ${tabIcon[k]}${STORAGE_LABEL[k]}<span class="num">${counts[k]}</span></button>`).join('');
 
-  const label = !isActive ? '使い切り・廃棄した食材' : st.storage ? `${{ fridge: '冷蔵庫', freezer: '冷凍庫', pantry: '常温' }[st.storage]}の食材` : 'すべての食材';
+  const label = !isActive ? '記録' : st.storage ? STORAGE_LABEL[st.storage] : 'すべて';
   const rows = list.map((it) => {
     const m = monster(it);
     const sel = st.selected.has(it.id);
@@ -633,56 +670,49 @@ async function drawStock(alive = () => true) {
     return `<button class="item-row ${st.selecting ? 'selecting' : ''} ${sel ? 'selected' : ''}" data-action="${st.selecting ? 'stock-toggle' : 'open-item'}" data-id="${it.id}"
         ${st.selecting ? `role="checkbox" aria-checked="${sel}"` : ''} aria-label="${esc(it.name)}、${finished ? (it.status === 'used' ? '使い切り済み' : '廃棄済み') : esc(badgeText(it))}、${EXPIRY_LABEL[it.expiryType]} ${md(it.expiryDate)}">
       ${st.selecting ? `<span class="check-box">${sel ? ICON.check : ''}</span>` : ''}
-      ${foodImg(it, 'food')}
+      <span class="row-photo tone-${finished ? 'done' : it.urgency}">${foodImg(it, 'food')}</span>
       <span class="item-meta"><h3>${esc(it.name)}</h3>
-        ${it.quantity ? `<span>${esc(it.quantity)}</span>` : ''}
-        <span class="loc-chip ${it.storage}">${STORAGE_LABEL[it.storage]}${it.location ? `（${esc(it.location)}）` : ''}</span></span>
+        <span class="meta-line">${STORAGE_LABEL[it.storage]}${it.location ? '・' + esc(it.location) : ''}${it.quantity ? '・' + esc(it.quantity) : ''}</span></span>
       <span class="item-due">
         ${finished
-          ? `<span class="badge u-${it.status}">${it.status === 'used' ? '使い切り' : '廃棄'}</span><span>${fmtTime(it.finishedAt)}</span>`
-          : `<span class="due-top"><img src="/img/${m.img}" alt=""><span class="badge u-${it.urgency}">${esc(badgeText(it))}</span></span>
-             <span>${EXPIRY_LABEL[it.expiryType]}：<br><span class="date">${relLabel(it)}（${md(it.expiryDate)}）</span></span>`}
+          ? `<span class="badge u-${it.status}">${it.status === 'used' ? '使い切り' : '廃棄'}</span><span class="due-date">${fmtTime(it.finishedAt)}</span>`
+          : `<span class="badge u-${it.urgency}">${esc(badgeText(it))}</span><span class="due-date">${md(it.expiryDate)}</span>`}
       </span>
       ${st.selecting ? '' : ICON.chev}
     </button>`;
   }).join('');
 
   const emptyMsg = st.q || st.due
-    ? `条件に合う食材はありません。<br><button class="btn btn-sm btn-soft" data-action="stock-clear" style="margin-top:8px">条件をクリア</button>`
-    : isActive ? 'この場所に食材はありません。' : 'まだ使い切り・廃棄の記録はありません。';
+    ? `見つかりません<br><button class="btn btn-sm btn-soft" data-action="stock-clear" style="margin-top:8px">条件をクリア</button>`
+    : isActive ? 'ここは空っぽ' : 'まだ記録はありません';
 
   $main.innerHTML = `
-    <div class="today-hero stock-hero" style="min-height:auto;padding-right:110px">
-      <h1 class="page-title"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true">${ICON.list.replace(/<\/?svg[^>]*>/g, '')}</svg>在庫一覧${ICON.spark}</h1>
-      <p class="lead">登録している食材の在庫と期限を確認できます</p>
-      <img class="chef" src="/img/mon-chef-small.png" alt="">
-    </div>
+    <div class="today-top"><h1 class="page-title">在庫</h1><img class="chef" src="/img/mon-chef-small.png" alt=""></div>
     <div class="search">${ICON.search}<label class="sr-only" for="stock-q">食材名で検索</label>
-      <input id="stock-q" type="search" placeholder="食材名で検索（例：たまご、牛乳）" value="${esc(st.q)}" autocomplete="off"></div>
+      <input id="stock-q" type="search" placeholder="さがす" value="${esc(st.q)}" autocomplete="off"></div>
     <div class="chips" role="group" aria-label="絞り込みと並び替え">
       <button class="chip brown" data-action="stock-due" data-v="expired" aria-pressed="${st.due === 'expired'}">期限切れ</button>
       <button class="chip red" data-action="stock-due" data-v="today" aria-pressed="${st.due === 'today'}">今日まで</button>
       <button class="chip yellow" data-action="stock-due" data-v="soon" aria-pressed="${st.due === 'soon'}">${s.soonDays}日以内</button>
       <span class="chip-sep"></span>
-      <button class="chip gray" data-action="stock-storage" data-v="" aria-pressed="${!st.storage}">すべての場所</button>
+      <button class="chip gray" data-action="stock-storage" data-v="" aria-pressed="${!st.storage}">全部</button>
       <label class="sr-only" for="stock-sort">並び替え</label>
       <select id="stock-sort" class="select sort-select" ${isActive ? '' : 'disabled'}>
-        <option value="expiry" ${st.sort === 'expiry' ? 'selected' : ''}>期限が近い順</option>
-        <option value="expiryDesc" ${st.sort === 'expiryDesc' ? 'selected' : ''}>期限が遠い順</option>
-        <option value="created" ${st.sort === 'created' ? 'selected' : ''}>登録が新しい順</option>
+        <option value="expiry" ${st.sort === 'expiry' ? 'selected' : ''}>期限順</option>
+        <option value="expiryDesc" ${st.sort === 'expiryDesc' ? 'selected' : ''}>期限が遠い</option>
+        <option value="created" ${st.sort === 'created' ? 'selected' : ''}>新しい順</option>
         <option value="name" ${st.sort === 'name' ? 'selected' : ''}>名前順</option>
       </select>
     </div>
-    <p class="fixed-note" style="margin:0 4px">${st.due ? `「${{ expired: '期限切れ', today: '今日まで（期限切れを含む）', soon: `${s.soonDays}日以内（期限切れを含む）` }[st.due]}」で絞り込み中・` : ''}${st.q ? `「${esc(st.q)}」で検索中・` : ''}${list.length}件</p>
     ${isActive ? `<div class="storage-tabs" role="tablist" aria-label="保存場所">${tabs}</div>` : ''}
     <section class="stock-panel ${isActive && st.storage ? '' : 'all'}" ${!isActive ? 'style="margin-top:14px"' : ''}>
       <div class="panel-head">
-        <h2>${label}（${list.length}品）</h2>
+        <h2>${label} <span class="cnt-sm">${list.length}</span></h2>
         <div class="view-switch" role="group" aria-label="表示する食材">
           <button data-action="stock-view" data-v="active" aria-pressed="${isActive}">在庫</button>
           <button data-action="stock-view" data-v="finished" aria-pressed="${!isActive}">記録</button>
         </div>
-        ${isActive && list.length ? `<button class="link-pill" data-action="stock-selecting" aria-pressed="${st.selecting}">${st.selecting ? 'やめる' : `${ICON.check.replace('<svg', '<svg width="16" height="16" style="fill:none;stroke:currentColor;stroke-width:2.6"')}まとめて管理`}</button>` : ''}
+        ${isActive && list.length ? `<button class="link-pill" data-action="stock-selecting" aria-pressed="${st.selecting}">${st.selecting ? 'やめる' : 'まとめて'}</button>` : ''}
       </div>
       ${list.length ? `<div class="stock-list">${rows}</div>` : `<div class="empty"><img src="/img/mon-green.png" alt=""><p>${emptyMsg}</p></div>`}
       ${st.selecting ? `<div class="select-bar" role="region" aria-label="まとめて管理">
@@ -695,8 +725,7 @@ async function drawStock(alive = () => true) {
           <option value="">場所を移動…</option><option value="fridge">冷蔵へ</option><option value="freezer">冷凍へ</option><option value="pantry">常温へ</option></select>
       </div>` : ''}
     </section>
-    ${isActive && !st.selecting ? `<a class="fab" href="#/capture">${ICON.camera}撮影して<br>登録</a>` : ''}
-    <div style="margin-top:14px;text-align:center"><button class="btn btn-outline" data-action="manual-add">${ICON.pencil}手入力で1品登録</button></div>`;
+    ${isActive && !st.selecting ? `<button class="fab" data-action="manual-add" aria-label="手入力で登録"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>` : ''}`;
 
   const qInput = document.getElementById('stock-q');
   let timer;
@@ -754,101 +783,67 @@ async function renderToday(_p, alive) {
   TODAY = s.today;
   const mi = s.mission;
   const pct = mi.total ? Math.round((mi.done / mi.total) * 100) : 0;
-
-  const missionHtml = mi.total
-    ? `<div class="mission-items">${mi.items.map((it) => {
-        const done = it.status === 'used';
-        return `<button class="m-item ${done ? 'done' : ''}" data-action="open-item" data-id="${it.id}" style="border:0;cursor:pointer" aria-label="${esc(it.name)} ${done ? 'クリア済み' : esc(badgeText(it))}">
-          ${done ? '<span class="stamp">クリア！</span>' : ''}${foodImg(it, '')}<b>${esc(it.name)}</b>
-          <span class="badge u-${done ? 'used' : it.urgency}">${done ? '使い切り' : esc(badgeText(it))}</span></button>`;
-      }).join('')}</div>
-      <div class="mission-progress"><span>達成</span><div class="progress" role="progressbar" aria-label="ミッション達成率" aria-valuemin="0" aria-valuemax="${mi.total}" aria-valuenow="${mi.done}"><div style="width:${pct}%"></div></div><span>${mi.done} / ${mi.total}</span></div>`
-    : `<div class="empty" style="padding:10px"><p>今日〜明日が期限の食材はありません。ミッションはお休み！</p></div>`;
-
-  const dueCard = (it) => {
-    const m = monster(it);
-    const tips = { today: '今日中に使おう！', tomorrow: '明日まで！早めに使ってね', expired: '期限切れ。食べられるか確かめて、ダメなら廃棄してね' };
-    return `<article class="card due-card ${it.urgency}">
-      <div class="due-main">
-        <button class="due-img" data-action="open-item" data-id="${it.id}" aria-label="${esc(it.name)}の詳細">${foodImg(it)}</button>
-        <div><span class="badge u-${it.urgency}">${esc(badgeText(it))}</span><h3>${esc(it.name)}</h3>
-          <span class="date">${EXPIRY_LABEL[it.expiryType]}：${relLabel(it)}（${md(it.expiryDate)}）</span></div>
-      </div>
-      <span class="tip"><img src="/img/${m.img}" alt=""><span class="bubble ${m.cls}">${esc(tips[it.urgency] || m.tip)}</span></span>
-      <div class="acts">
-        <button class="btn btn-sm btn-primary" data-action="item-finish" data-id="${it.id}" data-v="used">使い切った</button>
-        <button class="btn btn-sm btn-danger-outline" data-action="item-finish" data-id="${it.id}" data-v="discarded">廃棄</button>
-      </div></article>`;
-  };
-  const section = (id, icon, title, items, more, empty) => `
-    <section aria-labelledby="${id}">
-      <div class="section-head"><h2 class="section-title" id="${id}"><span class="ico">${icon}</span>${title}${ICON.spark}</h2>${more}</div>
-      ${items.length ? `<div class="due-grid">${items.map(dueCard).join('')}</div>` : `<p class="lead">${empty}</p>`}
-    </section>`;
-
-  const recipeHtml = s.recipes.map((r) => `
-    <article class="card recipe">
-      <span class="time">約${r.minutes}分</span>
-      <img class="dish" src="/img/${esc(r.image)}" alt="">
-      <h3>${esc(r.name)}</h3>
-      <div class="ing" aria-label="使う食材">${r.ingredients.map((g) => g.inStock
-        ? `<span class="have ${['expired', 'today', 'tomorrow'].includes(g.urgency) ? 'urgent' : ''}" title="在庫あり（${md(g.expiryDate)}まで）">${esc(g.name)}</span>`
-        : `<span class="missing" title="在庫なし">${esc(g.name)}<span class="sr-only">（在庫なし）</span></span>`).join('<span aria-hidden="true" style="padding:0;font-weight:800">＋</span>')}</div>
-      <p class="fixed-note" style="margin:0">在庫 ${r.have}/${r.ingredients.length}${r.urgentUse ? `・期限間近 ${r.urgentUse}品を使える` : ''}</p>
-      <div class="tip"><img src="/img/${esc(r.monster)}" alt=""><p>${esc(r.comment)}</p></div>
-    </article>`).join('');
-
   const w = s.week;
   const finished = w.used + w.discarded;
-  const rate = finished ? Math.round((w.used / finished) * 100) : 0;
+  const rate = finished ? Math.round((w.used / finished) * 100) : null;
+  const urgent = [...s.expired, ...s.dueToday, ...s.dueTomorrow];
+
+  const missionCards = mi.items.map((it) => {
+    const done = it.status === 'used';
+    return foodCard(it, done
+      ? { cls: 'sm done', badge: 'クリア', badgeCls: 'used', sub: '使い切り！' }
+      : { cls: 'sm', action: 'item-finish', attrs: 'data-v="used"', sub: '<span class="tap-hint">タップで完了</span>' });
+  }).join('');
+
+  const recipeHtml = s.recipes.map((r) => `
+    <article class="recipe card">
+      <span class="recipe-photo"><img src="/img/${esc(r.image)}" alt=""><span class="time">${r.minutes}分</span></span>
+      <h3>${esc(r.name)}</h3>
+      <div class="ing">${r.ingredients.map((g) => `<span class="${g.inStock ? 'have' : 'missing'} ${['expired', 'today', 'tomorrow'].includes(g.urgency) ? 'urgent' : ''}">${esc(g.name)}${g.inStock ? '' : '<span class="sr-only">（在庫なし）</span>'}</span>`).join('')}</div>
+    </article>`).join('');
 
   $main.innerHTML = `
-    <div class="today-hero">
-      <h1 class="page-title"><span class="ico">${ICON.fork}</span>今日使うべき${ICON.spark}</h1>
-      <p class="lead">期限が近い食材から、<br>今日のうちに使い切りましょう！</p>
+    <div class="today-top">
+      <h1 class="page-title">今日使うべき</h1>
       <img class="chef" src="/img/mon-chef.png" alt="">
     </div>
-    <section class="mission" aria-labelledby="h-mission">
-      <h2 id="h-mission">${ICON.target}今日の使い切りミッション</h2>
-      <p class="fixed-note" style="margin:2px 0 0">期限が今日・明日の食材を使い切ろう！「使い切った」にするとクリアになります。</p>
-      ${missionHtml}
-    </section>
-    ${s.expired.length ? section('h-exp', ICON.warn.replace('width="16" height="16"', 'width="34" height="34"'), `期限切れ（${s.expired.length}品）`, s.expired, '<a class="link-pill" href="#/stock?storage=all&due=expired">一覧で見る' + ICON.chev + '</a>', '') : ''}
-    ${section('h-today', ICON.clock, '今日中に使いたい', s.dueToday, '<a class="link-pill" href="#/stock?storage=all&due=today">すべて見る' + ICON.chev + '</a>', '今日が期限の食材はありません。')}
-    ${section('h-tmr', ICON.calendarRed, '明日まで', s.dueTomorrow, '', '明日が期限の食材はありません。')}
-    <section aria-labelledby="h-recipe">
-      <div class="section-head"><h2 class="section-title" id="h-recipe"><span class="ico">${ICON.hat}</span>おすすめレシピ${ICON.spark}</h2></div>
-      <p class="section-sub">今使いたい食材でつくれる、かんたんレシピ♪ <span class="fixed-note">（アプリに入っている固定レシピ${s.recipes.length}品を、在庫と照らし合わせて並べています。<span style="background:var(--red);color:#fff;border-radius:999px;padding:0 6px">赤</span>＝期限間近の在庫、<s>灰色</s>＝在庫なし）</span></p>
-      <div class="recipes">${recipeHtml}</div>
-    </section>
-    <div class="eco">
-      <div class="eco-card"><h3 style="display:flex;align-items:center;gap:6px">${ICON.recycle}フードロス削減</h3><p>食材を使い切って、ムダをへらそう！</p><img src="/img/mon-earth.png" alt=""></div>
-      <div class="card week-card">
-        <h3>今週の使い切り率</h3><span class="pct">${finished ? rate + '%' : '—'}</span>
-        <div class="progress" role="progressbar" aria-label="今週の使い切り率" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${rate}"><div style="width:${rate}%"></div></div>
-        <small>${finished ? `使い切った食材：${w.used}品 ／ 使い切り＋廃棄：${finished}品` : '今週（7日間）の使い切り・廃棄の記録はまだありません'}</small>
+
+    <section class="mission card" aria-labelledby="h-mission">
+      <div class="mission-head">
+        <div class="ring" style="--p:${pct}" role="img" aria-label="ミッション達成 ${mi.done}/${mi.total}"><span>${mi.done}<small>/${mi.total}</small></span></div>
+        <div><h2 id="h-mission">使い切りミッション</h2><p>今日・明日が期限の食材</p></div>
+        ${rate !== null ? `<div class="week" title="今週の使い切り率（使い切り÷(使い切り＋廃棄)）"><b>${rate}%</b><small>今週</small></div>` : ''}
       </div>
-    </div>`;
+      ${mi.total ? `<div class="rail rail-sm">${missionCards}</div>` : '<div class="empty-inline"><img src="/img/mon-green.png" alt=""><p>今日のミッションはお休み</p></div>'}
+    </section>
+
+    ${s.expired.length ? `<section class="block" aria-labelledby="h-exp">
+      <div class="block-head"><h2 id="h-exp" class="warn-title">期限切れ ${s.expired.length}</h2><a class="more" href="#/stock?storage=all&due=expired">一覧${ICON.chev}</a></div>
+      <div class="rail rail-sm">${s.expired.map((it) => foodCard(it, { cls: 'sm', action: 'item-discard', sub: '<span class="tap-hint">タップで廃棄</span>' })).join('')}</div>
+    </section>` : ''}
+
+    <section class="block" aria-labelledby="h-recipe">
+      <div class="block-head"><h2 id="h-recipe">おすすめレシピ</h2><span class="tag" title="アプリに入っている固定レシピを、在庫と照らし合わせて並べています">固定レシピ</span></div>
+      <div class="rail">${recipeHtml}</div>
+    </section>`;
+  void urgent;
 }
+
+actions['item-discard'] = (el) => { el.dataset.v = 'discarded'; actions['item-finish'](el); };
 
 actions['item-finish'] = async (el) => {
   const id = Number(el.dataset.id);
   const action = el.dataset.v;
-  if (action === 'discarded' && !(await confirmBox('この食材を廃棄しますか？', '廃棄の記録が残ります。間違えた場合は在庫一覧の「記録」から戻せます。', '廃棄する', true))) return;
+  if (action === 'discarded' && !(await confirmBox('廃棄しますか？', '「記録」から戻せます', '廃棄する', true))) return;
   try {
     const [it] = await api('POST', '/api/items/actions', { ids: [id], action });
-    toast(action === 'used' ? `${it.name}を使い切りました！` : `${it.name}を廃棄しました`);
-    // 公開版（Vercel）ではデータが一時的なことを常に表示
-api('GET', '/api/status').then((st) => {
-  if (!st.temporary) return;
-  const b = document.createElement('p');
-  b.className = 'temp-banner';
-  b.setAttribute('role', 'note');
-  b.textContent = 'お試し公開版です：データベース未接続のため、登録したデータはしばらくすると消えます。画像認識も使えません（手入力で登録できます）。';
-  document.querySelector('.site-header').after(b);
-}).catch(() => {});
-
-route();
+    await vanish(el);
+    toast(action === 'used' ? `${it.name} 使い切り！` : `${it.name} を廃棄`, false, { label: '元に戻す', run: async () => {
+      await api('POST', '/api/items/actions', { ids: [id], action: 'restored' });
+      route();
+    } });
+    if (action === 'used') celebrate(el);
+    route();
   } catch (e) { toast(e.message, true); }
 };
 
@@ -1081,6 +1076,16 @@ api('GET', '/api/status').then((st) => {
   b.className = 'temp-banner';
   b.setAttribute('role', 'note');
   b.textContent = 'お試し公開版です：データベース未接続のため、登録したデータはしばらくすると消えます。画像認識も使えません（手入力で登録できます）。';
+  document.querySelector('.site-header').after(b);
+}).catch(() => {});
+
+// 公開版（Vercel）でデータが一時的なときだけ表示
+api('GET', '/api/status').then((st) => {
+  if (!st.temporary) return;
+  const b = document.createElement('p');
+  b.className = 'temp-banner';
+  b.setAttribute('role', 'note');
+  b.textContent = 'お試し版：データは一時的です';
   document.querySelector('.site-header').after(b);
 }).catch(() => {});
 
