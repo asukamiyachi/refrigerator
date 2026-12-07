@@ -1287,3 +1287,17 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 .stage .photo-wrap.many .det-label i { margin-right: 0; }
 .stage .det-box.date .det-label { padding: 1px 3px; }
 .stage .det-box.date .det-label i { margin-right: 0; }
+
+/* ===== スマホ：ヘッダーは固定し、スクロールするのはヘッダーより下の本文だけ ===== */
+@media (max-width: 959px) {
+  html, body { height: 100%; overflow: hidden; }
+  body { min-height: 0; }
+  .app { height: 100vh; height: 100dvh; display: flex; flex-direction: column; padding-bottom: 0; }
+  .app > * { flex: none; }
+  .site-header { position: relative; z-index: 30; }
+  html.scrolled .site-header { box-shadow: 0 6px 14px rgba(120,90,50,.12); }
+  /* 本文は画面の下端まで（下のメニューの裏）伸ばし、メニューの高さ分だけ余白を取る */
+  .app > main { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
+    padding-bottom: calc(96px + env(safe-area-inset-bottom)); }
+  .app > main:has(.loading-page) { overflow: hidden; touch-action: none; }
+}

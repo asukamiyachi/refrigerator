@@ -232,7 +232,7 @@ async function route() {
   }
   clearTimeout(slow);
   if (route.lastPage !== page) {
-    window.scrollTo(0, 0);
+    window.scrollTo(0, 0); $main.scrollTo(0, 0);
     $main.focus({ preventScroll: true });
   }
   route.lastPage = page;
@@ -1336,6 +1336,8 @@ window.addEventListener('hashchange', () => {
 if (location.hash.startsWith('#/capture')) setTimeout(() => Recognizer.warm(), 1500);
 // スクロールしたらヘッダーに薄い影をつける
 addEventListener('scroll', () => document.documentElement.classList.toggle('scrolled', scrollY > 4), { passive: true });
+// スマホでは本文（main）だけがスクロールする
+$main.addEventListener('scroll', () => document.documentElement.classList.toggle('scrolled', $main.scrollTop > 4), { passive: true });
 
 // ============ 触覚フィードバックと、押したときのモーション ============
 const hapticSwitch = (() => {
