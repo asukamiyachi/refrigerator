@@ -332,7 +332,6 @@ function drawCapture() {
   const photos = cap.photos;
   if (cap.current >= photos.length) cap.current = Math.max(0, photos.length - 1);
   const cur = photos[cap.current];
-  const rec = engine?.recognition || { ok: false };
   const busy = photos.some((p) => p.state === 'recognizing' || p.state === 'uploading');
   const ready = photos.filter((p) => p.state === 'ready').length;
   const found = photos.filter((p) => p.state === 'done').reduce((n, p) => n + p.candidates.length, 0);
@@ -347,13 +346,16 @@ function drawCapture() {
         <small>バーコードから自動で登録</small>
       </button>`;
   } else if (cur.state === 'uploading') {
-    stage = `<div class="stage-empty" role="status">${monImg('mon-camera-big.png', 'bobbing')}<b>アップロード中…</b></div>`;
+    stage = `<div class="stage-empty" role="status">${monImg('mon-camera-big.png', 'bobbing')}<b>写真を準備中…</b></div>`;
   } else {
     const boxes = (cur.candidates || []).filter((c) => c.box).map((c, k) => {
       const b = c.box;
-      return `<div class="det-box ${c.status === 'auto' ? '' : 'check'}" style="--k:${k};left:${b.x * 100}%;top:${b.y * 100}%;width:${Math.max(b.w * 100, 4)}%;height:${Math.max(b.h * 100, 3)}%"><span class="det-label">${esc(c.name || (c.barcode ? 'バーコード' : '日付'))}</span></div>`;
+      const d = c.dateBox;
+      // 商品（バーコード・名前）の枠と、その商品に結びつけた期限の枠を同じ番号で示す
+      return `<div class="det-box ${c.status === 'auto' ? '' : 'check'}" style="--k:${k};left:${b.x * 100}%;top:${b.y * 100}%;width:${Math.max(b.w * 100, 4)}%;height:${Math.max(b.h * 100, 3)}%"><span class="det-label" aria-label="${k + 1}番 ${esc(c.name || (c.barcode ? 'バーコード' : '日付'))}"><i>${k + 1}</i><em>${esc(c.name || (c.barcode ? 'バーコード' : '日付'))}</em></span></div>`
+        + (d && d !== b && (d.x !== b.x || d.y !== b.y) ? `<div class="det-box date ${c.status === 'auto' ? '' : 'check'}" style="--k:${k};left:${d.x * 100}%;top:${d.y * 100}%;width:${Math.max(d.w * 100, 4)}%;height:${Math.max(d.h * 100, 2.5)}%"><span class="det-label" aria-label="${k + 1}番の期限"><i>${k + 1}</i></span></div>` : '');
     }).join('');
-    stage = `<div class="photo-wrap ${cur.state === 'recognizing' ? 'scanning' : ''}"><img src="${esc(cur.url)}" alt="選んだ写真 ${cap.current + 1}枚目">${boxes}<span class="scanline"></span></div>`;
+    stage = `<div class="photo-wrap ${cur.state === 'recognizing' ? 'scanning' : ''} ${(cur.candidates || []).length > 2 ? 'many' : ''}"><img src="${esc(cur.url)}" alt="選んだ写真 ${cap.current + 1}枚目">${boxes}<span class="scanline"></span></div>`;
   }
 
   const dot = { uploading: 'wait', ready: '', recognizing: 'wait', done: 'ok', error: 'ng' };
@@ -371,8 +373,8 @@ function drawCapture() {
   else if (cur?.state === 'done' && !cur.candidates.length) note = `<p class="cap-note">${ICON.warn}見つからなかった…大きく撮るか手入力でね</p>`;
 
   let main;
-  if (busy) main = `<button class="cap-main" disabled><span class="spinner"></span>読み取り中</button>`;
-  else if (ready && rec.ok) main = `<button class="cap-main" data-action="cap-recognize">${ICON.barcode}${ready}枚を読み取る</button>`;
+  if (busy) main = `<button class="cap-main busy" data-action="cap-cancel" aria-label="読み取りを中止"><span class="spinner"></span><span class="cap-step">読み取り中</span><small>やめる</small></button>`;
+  else if (ready) main = `<button class="cap-main" data-action="cap-recognize">${ICON.barcode}${ready}枚を読み取る</button>`;
   else if (hasReview) main = `<button class="cap-main purple" data-action="cap-review">確認へ<b>${found || cap.review.length}</b>${ICON.chev}</button>`;
   else main = `<button class="cap-main" data-action="cap-shoot">${ICON.camera}写真を撮る</button>`;
 
@@ -411,29 +413,8 @@ function drawCapture() {
   v.addEventListener('drop', (e) => { e.preventDefault(); v.classList.remove('dragover'); addFiles([...e.dataTransfer.files]); });
 }
 
-// ============ スマホ内でのバーコード読み取り（サーバーの画像認識が無い環境用） ============
+// ============ スマホの中での読み取り（recognizer.js）。写真はサーバーに送らない ============
 const localFiles = new Map(); // id → File（元の解像度で読むため。画面更新で消えたら縮小画像で読む）
-let zxingLoad = null;
-function loadZxing() {
-  if (window.ZXing) return Promise.resolve(window.ZXing);
-  zxingLoad ||= new Promise((ok, ng) => {
-    const s = document.createElement('script');
-    s.src = '/vendor/zxing.min.js';
-    s.onload = () => ok(window.ZXing);
-    s.onerror = () => { zxingLoad = null; ng(new Error('読み取り機能を読み込めませんでした')); };
-    document.head.appendChild(s);
-  });
-  return zxingLoad;
-}
-async function loadBitmap(src) {
-  if (src instanceof Blob && window.createImageBitmap) {
-    try { return await createImageBitmap(src, { imageOrientation: 'from-image' }); } catch { /* 下で読む */ }
-  }
-  const img = new Image();
-  img.src = src instanceof Blob ? URL.createObjectURL(src) : src;
-  await img.decode();
-  return img;
-}
 function toCanvas(img, max) {
   const w0 = img.naturalWidth || img.width, h0 = img.naturalHeight || img.height;
   const k = Math.min(1, max / Math.max(w0, h0));
@@ -442,109 +423,30 @@ function toCanvas(img, max) {
   c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
   return c;
 }
-/** 写真を端末内で縮小して保存用の画像にする */
+/** 写真を端末内で縮小して、画面表示・一時保存用の画像にする */
 async function makeLocalPhoto(file) {
-  const c = toCanvas(await loadBitmap(file), 900);
-  return c.toDataURL('image/jpeg', 0.72);
-}
-/** 写真の中のバーコードをすべて探す → [{value, box}]（boxは0〜1の比率） */
-async function scanBarcodes(src) {
-  const canvas = toCanvas(await loadBitmap(src), 1800);
-  const W = canvas.width, H = canvas.height;
-  const found = new Map();
-  const add = (value, x, y, w, h) => {
-    if (!value || found.has(value)) return;
-    found.set(value, { value, box: { x: Math.max(0, x / W), y: Math.max(0, y / H), w: Math.min(1, w / W), h: Math.min(1, h / H) } });
-  };
-  // 1) 端末の機能（Android Chrome など）
-  if ('BarcodeDetector' in window) {
-    try {
-      const det = new window.BarcodeDetector({ formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128'] });
-      for (const r of await det.detect(canvas)) { const b = r.boundingBox; add(r.rawValue, b.x, b.y, b.width, b.height); }
-      if (found.size) return [...found.values()];
-    } catch { /* ZXing で読む */ }
+  let img;
+  try { img = await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch {
+    img = new Image(); const u = URL.createObjectURL(file); img.src = u; await img.decode(); URL.revokeObjectURL(u);
   }
-  // 2) ZXing（iPhone など）。全体＋重なりのある区画ごとに読み、複数のバーコードを拾う
-  const Z = await loadZxing();
-  const reader = new Z.MultiFormatReader();
-  const hints = new Map();
-  hints.set(Z.DecodeHintType.POSSIBLE_FORMATS, [Z.BarcodeFormat.EAN_13, Z.BarcodeFormat.EAN_8, Z.BarcodeFormat.UPC_A, Z.BarcodeFormat.UPC_E, Z.BarcodeFormat.CODE_128]);
-  hints.set(Z.DecodeHintType.TRY_HARDER, true);
-  reader.setHints(hints);
-  const regions = [[0, 0, 1, 1], [0, 0, 1, .55], [0, .45, 1, .55], [0, 0, .6, .6], [.4, 0, .6, .6], [0, .4, .6, .6], [.4, .4, .6, .6], [0, .3, 1, .4]];
-  for (const [rx, ry, rw, rh] of regions) {
-    const sx = Math.round(rx * W), sy = Math.round(ry * H), sw = Math.round(rw * W), sh = Math.round(rh * H);
-    const sub = document.createElement('canvas');
-    sub.width = sw; sub.height = sh;
-    sub.getContext('2d').drawImage(canvas, sx, sy, sw, sh, 0, 0, sw, sh);
-    try {
-      const r = reader.decode(new Z.BinaryBitmap(new Z.HybridBinarizer(new Z.HTMLCanvasElementLuminanceSource(sub))));
-      const pts = r.getResultPoints() || [];
-      const xs = pts.map((p) => p.getX()), ys = pts.map((p) => p.getY());
-      const x0 = Math.min(...xs), x1 = Math.max(...xs), yc = ys.reduce((a, b) => a + b, 0) / (ys.length || 1);
-      const bw = Math.max(x1 - x0, sw * .1);
-      add(r.getText(), sx + x0, sy + yc - bw * .3, bw, bw * .6);
-    } catch { /* この区画には無い */ }
-    reader.reset();
-    await new Promise((r) => setTimeout(r, 0)); // 画面を固めない
-  }
-  return [...found.values()];
+  const c = toCanvas(img, 900);
+  if (img.close) img.close();
+  const url = c.toDataURL('image/jpeg', 0.72);
+  c.width = c.height = 0;
+  return url;
 }
-// 文字読み取り（Tesseract.js・日本語）。初回だけ約6MBを読み込む
-let ocrWorker = null;
-async function getOcr() {
-  if (ocrWorker) return ocrWorker;
-  ocrWorker = (async () => {
-    if (!window.Tesseract) {
-      await new Promise((ok, ng) => {
-        const s = document.createElement('script');
-        s.src = '/vendor/ocr/tesseract.min.js';
-        s.onload = ok; s.onerror = () => ng(new Error('文字読み取りを読み込めませんでした'));
-        document.head.appendChild(s);
-      });
-    }
-    return window.Tesseract.createWorker('jpn', 1, {
-      workerPath: '/vendor/ocr/worker.min.js', corePath: '/vendor/ocr/core', langPath: '/vendor/ocr/lang', gzip: true,
-    });
-  })();
-  ocrWorker.catch(() => { ocrWorker = null; });
-  return ocrWorker;
-}
-async function readTexts(src) {
-  const canvas = toCanvas(await loadBitmap(src), 1600);
-  const W = canvas.width, H = canvas.height;
-  const worker = await getOcr();
-  const { data } = await worker.recognize(canvas, {}, { blocks: true, text: false });
-  const out = [];
-  const push = (ws) => {
-    const text = ws.map((w) => w.text).join('').replace(/\s+/g, '');
-    if (text.length < 2) return;
-    const x0 = Math.min(...ws.map((w) => w.bbox.x0)), y0 = Math.min(...ws.map((w) => w.bbox.y0));
-    const x1 = Math.max(...ws.map((w) => w.bbox.x1)), y1 = Math.max(...ws.map((w) => w.bbox.y1));
-    const conf = ws.reduce((a, w) => a + (w.confidence || 0), 0) / ws.length / 100;
-    out.push({ text, confidence: conf, box: { x: x0 / W, y: y0 / H, w: (x1 - x0) / W, h: (y1 - y0) / H } });
-  };
-  for (const b of data.blocks || []) for (const para of b.paragraphs || []) for (const ln of para.lines || []) {
-    // 横に離れた文字のかたまりは別のラベルとして分ける（2枚並んだラベルが1行につながらないように）
-    const words = (ln.words || []).filter((w) => w.text && w.text.trim()).sort((a, b) => a.bbox.x0 - b.bbox.x0);
-    let seg = [];
-    for (const w of words) {
-      const prev = seg[seg.length - 1];
-      const hgt = Math.max(w.bbox.y1 - w.bbox.y0, prev ? prev.bbox.y1 - prev.bbox.y0 : 0);
-      if (prev && w.bbox.x0 - prev.bbox.x1 > hgt * 1.6) { push(seg); seg = []; }
-      seg.push(w);
-    }
-    if (seg.length) push(seg);
-  }
-  return out;
-}
-async function recognizeLocal(p) {
+let recognizeCtl = null; // 読み取りの中止用
+async function recognizeLocal(p, signal) {
   const src = localFiles.get(p.id) || p.url;
-  const barcodes = await scanBarcodes(src);
-  let texts = [];
-  try { texts = await readTexts(src); } catch (e) { console.warn('OCR', e); }
-  if (!barcodes.length && !texts.length) return { candidates: [], raw: { texts: [], barcodes: [], labels: [] } };
-  return api('POST', '/api/barcodes/candidates', { barcodes, texts });
+  const r = await Recognizer.recognize(src, { signal, onStep: (s) => { p.step = s; } });
+  p.timings = r.timings;
+  if (!r.barcodes.length && !r.texts.length) return { candidates: [], raw: { texts: [], barcodes: [] }, scanError: r.zxingOk ? null : 'zxing' };
+  p.step = 'match';
+  const t = performance.now();
+  const res = await api('POST', '/api/barcodes/candidates', { barcodes: r.barcodes, texts: r.texts });
+  p.timings.match = Math.round(performance.now() - t);
+  console.info('読み取り時間(ms)', p.timings);
+  return res;
 }
 
 /** 撮影画面：ボタンがタブバーに隠れないよう、写真枠の高さを画面の空きに合わせる */
@@ -573,15 +475,10 @@ async function addFiles(files) {
     cap.current = cap.photos.length - 1;
     drawCapture();
     try {
-      if (engine?.recognition?.ok) {
-        const r = await api('POST', '/api/uploads', f.type ? f : new File([f], f.name, { type: 'image/heic' }), true);
-        Object.assign(p, { id: r.id, url: r.url, state: 'ready' });
-      } else {
-        // スマホ：写真はサーバーに送らず、端末の中で読む
-        const id = `local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-        localFiles.set(id, f);
-        Object.assign(p, { id, local: true, url: await makeLocalPhoto(f), state: 'ready' });
-      }
+      // 写真はサーバーに送らず、端末の中で読む
+      const id = `local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      localFiles.set(id, f);
+      Object.assign(p, { id, local: true, url: await makeLocalPhoto(f), state: 'ready' });
     } catch (e) {
       cap.photos.splice(cap.photos.indexOf(p), 1);
       toast(`${f.name}：${e.message}`, true);
@@ -599,7 +496,6 @@ actions['cap-remove'] = async (el) => {
   const i = Number(el.dataset.i);
   const p = cap.photos[i];
   if (!p) return;
-  if (p.id && !p.local) await api('DELETE', `/api/uploads/${p.id}`).catch(() => {});
   localFiles.delete(p.id);
   cap.photos.splice(i, 1);
   if (cap.review) cap.review = cap.review.filter((r) => r.photo !== p.id || r.source === 'manual');
@@ -610,7 +506,6 @@ actions['cap-remove'] = async (el) => {
 actions['cap-clear'] = async () => {
   if (!(await confirmBox('選んだ写真をすべて削除しますか？', '認識結果の確認中の内容も消えます（登録済みの食材は消えません）。', '全部消す'))) return;
   localFiles.clear();
-  await Promise.all(cap.photos.filter((p) => p.id && !p.local).map((p) => api('DELETE', `/api/uploads/${p.id}`).catch(() => {})));
   cap.photos = [];
   cap.review = null;
   saveCap();
@@ -618,29 +513,72 @@ actions['cap-clear'] = async () => {
 };
 
 actions['cap-recognize'] = async (opt = {}) => {
+  if (recognizeCtl) return; // 読み取り中
   const auto = opt.auto === true;
   const targets = cap.photos.filter((p) => p.id && p.state !== 'done');
   const list = targets.length ? targets : cap.photos.filter((p) => p.id); // 全部済みなら読み直し
-  for (const p of list) p.state = 'recognizing';
+  for (const p of list) { p.state = 'recognizing'; p.step = 'wait'; }
+  const ctl = recognizeCtl = new AbortController();
   drawCapture();
-  for (const p of list) {
-    try {
-      const r = p.local ? await recognizeLocal(p) : await api('POST', `/api/uploads/${p.id}/recognize`);
-      Object.assign(p, { state: 'done', candidates: r.candidates, raw: r.raw, error: null });
-    } catch (e) {
-      Object.assign(p, { state: 'error', error: `読み取りに失敗しました：${e.message}`, candidates: [] });
-      if (e.status === 501) engine = null;
+  // 進み具合の表示を更新（読み取り中は画面を作り直さず、文字だけ書き換える）
+  const tick = setInterval(() => {
+    const el = document.querySelector('.cap-main .cap-step');
+    const cur = list.find((p) => p.state === 'recognizing');
+    if (el && cur) el.textContent = `${list.indexOf(cur) + 1}/${list.length}枚 ${({ wait: '準備中', decode: '写真を開く', scan: '読み取り中', match: '照らし合わせ' })[cur.step] || '読み取り中'}`;
+  }, 250);
+  try {
+    for (const p of list) {
+      if (ctl.signal.aborted) { p.state = 'ready'; continue; }
+      try {
+        const r = await recognizeLocal(p, ctl.signal);
+        Object.assign(p, { state: 'done', candidates: r.candidates, raw: r.raw, error: null });
+      } catch (e) {
+        if (e.name === 'Cancelled') p.state = 'ready';
+        else Object.assign(p, { state: 'error', error: `読み取りに失敗しました：${e.message}`, candidates: [] });
+      }
+      saveCap();
+      if (location.hash.startsWith('#/capture')) drawCapture();
     }
-    saveCap();
-    if (location.hash.startsWith('#/capture')) drawCapture();
+  } finally {
+    clearInterval(tick);
+    recognizeCtl = null;
   }
+  if (ctl.signal.aborted) { for (const p of list) if (p.state === 'recognizing') p.state = 'ready'; saveCap(); if (location.hash.startsWith('#/capture')) drawCapture(); toast('読み取りを中止しました'); return; }
+  // 読み取り中に追加された写真があれば、続けて読む
+  if (cap.photos.some((p) => p.state === 'ready')) return actions['cap-recognize']({ auto });
   buildReview();
+  fillProducts(); // 商品データベースの結果は後から（待たずに先へ進む）
   const n = cap.review.length;
   if (!location.hash.startsWith('#/capture')) return;
   if (auto) { if (n) toast(`${n}品 見つかったよ`); return; }
-  toast(n ? `${n}品 見つかったよ` : 'バーコードが見つからなかった…', !n);
+  toast(n ? `${n}品 見つかったよ` : 'バーコードも期限も見つからなかった…', !n);
   if (n) location.hash = '#/review';
 };
+/** 名前の分からないバーコードを、裏で商品データベースに問い合わせて埋める（同じJANは1回だけ） */
+async function fillProducts() {
+  const rows = (cap.review || []).filter((r) => r.source === 'photo' && r.barcode && !r.productImage);
+  const codes = [...new Set(rows.map((r) => r.barcode))].filter((c) => /^\d{8,14}$/.test(c));
+  let changed = false;
+  await Promise.all(codes.map(async (code) => {
+    const p = await api('GET', `/api/products/${code}`).catch(() => null);
+    if (!p?.found) return;
+    for (const r of (cap.review || []).filter((x) => x.barcode === code)) {
+      r.productImage ||= p.imageUrl || '';
+      if (!r.name && p.name) {
+        r.name = p.name;
+        r.nameSource = 'product';
+        r.status = 'check';
+        r.warnings = (r.warnings || []).filter((w) => !w.startsWith('バーコードは読めました')).concat('商品名はネットの商品データベースから取得しました。必要なら短く直してください');
+      }
+      changed = true;
+    }
+  }));
+  if (!changed) return;
+  saveCap();
+  // 入力中に画面を作り直すと文字が消えるので、入力中でなければ反映する
+  if (location.hash.startsWith('#/review') && !document.activeElement?.matches('input, select, textarea')) drawReview();
+}
+actions['cap-cancel'] = () => { if (recognizeCtl) recognizeCtl.abort(); };
 
 /** 認識結果 → 確認用リスト（手入力の行は残す） */
 function buildReview() {
@@ -655,6 +593,17 @@ function buildReview() {
         nameEvidence: c.nameEvidence, dateEvidence: c.dateEvidence, dateSource: c.dateSource, productImage: c.productImage || '',
       });
     });
+  });
+  // 別の写真に同じ商品（同じJANと同じ期限、またはJANが無く同じ名前と期限）があれば、同じ物を2回撮った可能性があるので要確認にする
+  // （同じ写真の中で別の位置にあるものは、別の個体として扱う）
+  fromPhotos.forEach((r, i) => {
+    const id = r.barcode || (r.name ? `name:${r.name}` : '');
+    if (!id || !r.expiryDate) return;
+    const same = fromPhotos.find((o, j) => j < i && o.photo !== r.photo && (o.barcode || (o.name ? `name:${o.name}` : '')) === id && o.expiryDate === r.expiryDate);
+    if (same) {
+      r.status = 'check';
+      r.warnings = [...(r.warnings || []), `${same.photoIndex + 1}枚目の写真にも同じ商品・同じ期限があります。同じ物なら片方を外してください`];
+    }
   });
   cap.review = [...fromPhotos, ...manual];
   saveCap();
@@ -1377,9 +1326,9 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
 }
 // 撮影画面を開いたら、文字読み取りの準備を裏で始めておく（初回の待ち時間を減らす）
 window.addEventListener('hashchange', () => {
-  if (location.hash.startsWith('#/capture') && !engine?.recognition?.ok) (window.requestIdleCallback || setTimeout)(() => getOcr().catch(() => {}));
+  if (location.hash.startsWith('#/capture')) (window.requestIdleCallback || setTimeout)(() => Recognizer.warm());
 });
-if (location.hash.startsWith('#/capture')) setTimeout(() => { if (!engine?.recognition?.ok) getOcr().catch(() => {}); }, 1500);
+if (location.hash.startsWith('#/capture')) setTimeout(() => Recognizer.warm(), 1500);
 // スクロールしたらヘッダーに薄い影をつける
 addEventListener('scroll', () => document.documentElement.classList.toggle('scrolled', scrollY > 4), { passive: true });
 

@@ -1,11 +1,11 @@
 // もんすたーれいぞうこ Service Worker
 // 画面の部品（HTML・CSS・JS・画像・フォント・読み取りライブラリ）を端末に保存して、2回目以降すぐ開けるようにする。
 // データ（/api）は常に最新を取りに行き、圏外のときだけ前回の結果を見せる。
-const VERSION = 'v3';
+const VERSION = 'v5';
 const SHELL = `shell-${VERSION}`;
 const ASSETS = `assets-${VERSION}`;
 const DATA = `data-${VERSION}`;
-const PRECACHE = ['/', '/app.js', '/style.css', '/fonts/fonts.css', '/img/logo.png', '/img/mon-green.png'];
+const PRECACHE = ['/', '/app.js', '/recognizer.js', '/scan-worker.js', '/ocr-worker.js', '/paddle-ocr.js', '/style.css', '/fonts/fonts.css', '/img/logo.png', '/img/mon-green.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(SHELL).then((c) => c.addAll(PRECACHE)).then(() => self.skipWaiting()));

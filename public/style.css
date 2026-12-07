@@ -1267,3 +1267,21 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 .ring.big span:has(.ring-ok) { align-items: center; }
 .ring-ok { width: 100%; height: 100%; font-style: normal; line-height: 0; }
 .ring-ok svg { display: block; }
+
+/* v14: 読み取りの可視化・進み具合 */
+.det-label i { font-style: normal; display: inline-grid; place-items: center; min-width: 16px; height: 16px; margin-right: 4px; border-radius: 8px; background: rgba(255,255,255,.9); color: var(--teal-dark); font-size: 10.5px; }
+.det-box.check .det-label i { color: #b86512; }
+.stage .det-box.date { border-style: dashed; border-width: 2px; }
+.stage .det-box.date .det-label { top: 100%; bottom: auto; margin: 3px 0 0; font-size: 10.5px; padding: 1px 7px; }
+.cap-main.busy { flex-direction: column; gap: 0; line-height: 1.2; font-size: 13px; }
+.cap-main.busy .cap-step { font-size: 12.5px; max-width: 46vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cap-main.busy small { font-size: 10.5px; opacity: .8; font-weight: 700; }
+.cap-main.busy .spinner { position: absolute; left: 16px; top: 50%; margin-top: -9px; }
+.cap-main.busy { position: relative; padding-left: 44px; padding-right: 14px; }
+/* スマホでは枠の名前を出さず番号だけ（名前は確認画面で見る）。商品が少ないときだけ名前も出す */
+.det-label em { font-style: normal; }
+.stage .photo-wrap.many .det-label em { display: none; }
+.stage .photo-wrap.many .det-label { padding: 2px 4px; }
+.stage .photo-wrap.many .det-label i { margin-right: 0; }
+.stage .det-box.date .det-label { padding: 1px 3px; }
+.stage .det-box.date .det-label i { margin-right: 0; }

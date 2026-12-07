@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>認識ベンチマーク（開発用）</title>
+<style>
+  body { font: 14px/1.5 system-ui, sans-serif; margin: 16px; color: #333; }
+  button { font: inherit; padding: 6px 12px; margin: 2px; }
+  pre { background: #f5f5f5; padding: 8px; max-height: 50vh; overflow: auto; font-size: 12px; }
+</style>
+</head>
+<body>
+<h1>認識ベンチマーク（開発用）</h1>
+<p>合成した評価画像（<code>bench/data/</code>）を、改修前（legacy）と改修後（new）の読み取り処理にかけ、生の結果と時間を <code>bench/results/</code> に保存します。集計は <code>npm run bench</code>。</p>
+<p>
+  <button id="gen-dev">開発用データを作る（seed 1〜2）</button>
+  <button id="gen-eval">評価用データを作る（seed 1001〜1004）</button>
+</p>
+<p>
+  <button id="run-new">new で評価用データを読む</button>
+  <button id="run-legacy">legacy で評価用データを読む</button>
+  <button id="run-app">アプリ既定（PaddleOCR）で評価用データを読む</button>
+  <button id="run-paddle">PaddleOCR で評価用データを読む</button>
+  <button id="run-new-dev">new で開発用データを読む</button>
+</p>
+<pre id="log"></pre>
+<script src="/vendor/ocr/tesseract.min.js"></script>
+<script src="/recognizer.js"></script>
+<script src="gen.js"></script>
+<script>
+  // 改修前のスマホ内読み取り（bench/legacy/scan-legacy.js）を読み込む。改修後の関数と名前がぶつからないよう別スコープで
+  window.Legacy = {};
+</script>
+<script src="legacy/scan-legacy-wrap.js"></script>
+<script src="/vendor/paddle/ort/ort.wasm.min.js"></script>
+<script src="/paddle-ocr.js"></script>
+<script src="bench.js"></script>
+</body>
+</html>
