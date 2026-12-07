@@ -356,6 +356,13 @@ test('対応付け：同じJANの別個体・距離の上限・曖昧なとき�
     texts: [{ text: '製造日 26.12.01', confidence: 0.95, box: box(0.1, 0.25) }],
   }, () => null, '2026-12-07');
   assert.equal(mfg[0].expiryDate, '');
+  // 末尾の欠けた読み（12月1）と、続きまで読めた読み（12月17）が両方あれば、続きのある方を使う（要確認のまま）
+  const cutDay = buildCandidates({
+    barcodes: [{ value: '4902720152341', box: box(0.1, 0.3) }],
+    texts: [{ text: '消費期限令和8年12月1', confidence: 0.9, box: box(0.1, 0.25) }, { text: '消費期限令和8年12月171', confidence: 0.9, box: box(0.1, 0.24) }],
+  }, () => null, '2026-12-07');
+  assert.equal(cutDay[0].expiryDate, '2026-12-17');
+  assert.equal(cutDay[0].status, 'check');
   // チェックデジットの合わないバーコードは使わない
   assert.deepEqual(buildCandidates({ barcodes: [{ value: '4902720152342', box: box(0.1, 0.1) }], texts: [] }, () => null, '2026-12-07'), []);
 });

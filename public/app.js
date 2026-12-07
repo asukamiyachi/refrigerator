@@ -545,12 +545,37 @@ actions['cap-recognize'] = async (opt = {}) => {
   }
   if (ctl.signal.aborted) { for (const p of list) if (p.state === 'recognizing') p.state = 'ready'; saveCap(); if (location.hash.startsWith('#/capture')) drawCapture(); toast('読み取りを中止しました'); return; }
   buildReview();
+  fillProducts(); // 商品データベースの結果は後から（待たずに先へ進む）
   const n = cap.review.length;
   if (!location.hash.startsWith('#/capture')) return;
   if (auto) { if (n) toast(`${n}品 見つかったよ`); return; }
   toast(n ? `${n}品 見つかったよ` : 'バーコードも期限も見つからなかった…', !n);
   if (n) location.hash = '#/review';
 };
+/** 名前の分からないバーコードを、裏で商品データベースに問い合わせて埋める（同じJANは1回だけ） */
+async function fillProducts() {
+  const rows = (cap.review || []).filter((r) => r.source === 'photo' && r.barcode && !r.productImage);
+  const codes = [...new Set(rows.map((r) => r.barcode))].filter((c) => /^\d{8,14}$/.test(c));
+  let changed = false;
+  await Promise.all(codes.map(async (code) => {
+    const p = await api('GET', `/api/products/${code}`).catch(() => null);
+    if (!p?.found) return;
+    for (const r of (cap.review || []).filter((x) => x.barcode === code)) {
+      r.productImage ||= p.imageUrl || '';
+      if (!r.name && p.name) {
+        r.name = p.name;
+        r.nameSource = 'product';
+        r.status = 'check';
+        r.warnings = (r.warnings || []).filter((w) => !w.startsWith('バーコードは読めました')).concat('商品名はネットの商品データベースから取得しました。必要なら短く直してください');
+      }
+      changed = true;
+    }
+  }));
+  if (!changed) return;
+  saveCap();
+  // 入力中に画面を作り直すと文字が消えるので、入力中でなければ反映する
+  if (location.hash.startsWith('#/review') && !document.activeElement?.matches('input, select, textarea')) drawReview();
+}
 actions['cap-cancel'] = () => { if (recognizeCtl) recognizeCtl.abort(); };
 
 /** 認識結果 → 確認用リスト（手入力の行は残す） */

@@ -122,6 +122,7 @@ async function createApp({ dbPath, dataDir, dbUrl, dbAuthToken }) {
       const known = {};
       for (const v of new Set(barcodes.map((b) => b.value))) known[v] = await repo.barcodeName(v);
       return enrich({
+        fast: true,
         candidates: buildCandidates({ texts, barcodes }, (c) => known[c] || null, dates.today()),
         raw: { texts: texts.map((t) => t.text), barcodes: [...new Set(barcodes.map((b) => b.value))] },
       });
@@ -133,7 +134,12 @@ async function createApp({ dbPath, dataDir, dbUrl, dbAuthToken }) {
       // 同じJANの商品が複数あっても、問い合わせは1回だけ
       const once = new Map();
       await Promise.all(r.candidates.filter((c) => c.barcode).map(async (c) => {
-        if (!once.has(c.barcode)) once.set(c.barcode, repo.products.lookup(c.barcode).catch(() => ({ found: false })));
+        // 外部の商品データベースは遅いことがあるので、0.3秒で待つのをやめる（問い合わせ自体は続き、結果は保存される。
+        // 画面は後から /api/products/:code で取り直す）
+        if (!once.has(c.barcode)) {
+          const job = repo.products.lookup(c.barcode).catch(() => ({ found: false }));
+          once.set(c.barcode, r.fast ? Promise.race([job, new Promise((ok) => setTimeout(() => ok({ found: false, pending: true }), 300))]) : job);
+        }
         const p = await once.get(c.barcode);
         if (p.found) {
           c.productImage = p.imageUrl;
@@ -145,6 +151,7 @@ async function createApp({ dbPath, dataDir, dbUrl, dbAuthToken }) {
           }
         }
       }));
+      delete r.fast;
       return r;
   }
 

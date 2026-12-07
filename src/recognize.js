@@ -346,7 +346,7 @@ function buildCandidates(raw, lookupBarcode = () => null, today = dates.today())
       const it = items[near[2]];
       if (it.date && it.date.date !== d.date) {
         // 片方が末尾の欠けた読み（26.12.2）で、もう片方がその続きを含む完全な読み（26.12.25）なら、完全な方を使う
-        const cut = (a, b) => a.truncated && !b.truncated && a.date.slice(0, 8) === b.date.slice(0, 8) && String(+b.date.slice(8)).startsWith(String(+a.date.slice(8)));
+        const cut = (a, b) => a.truncated && (!b.truncated || String(+b.date.slice(8)).length > String(+a.date.slice(8)).length) && a.date.slice(0, 8) === b.date.slice(0, 8) && String(+b.date.slice(8)).startsWith(String(+a.date.slice(8)));
         if (cut(it.date, d)) { it.date = d; return; }
         if (cut(d, it.date)) return;
         if (d.date < it.date.date) { it.altDates = [...(it.altDates || []), it.date]; it.date = d; }
