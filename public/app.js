@@ -544,6 +544,8 @@ actions['cap-recognize'] = async (opt = {}) => {
     recognizeCtl = null;
   }
   if (ctl.signal.aborted) { for (const p of list) if (p.state === 'recognizing') p.state = 'ready'; saveCap(); if (location.hash.startsWith('#/capture')) drawCapture(); toast('読み取りを中止しました'); return; }
+  // 読み取り中に追加された写真があれば、続けて読む
+  if (cap.photos.some((p) => p.state === 'ready')) return actions['cap-recognize']({ auto });
   buildReview();
   fillProducts(); // 商品データベースの結果は後から（待たずに先へ進む）
   const n = cap.review.length;

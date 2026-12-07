@@ -12,7 +12,7 @@ const dates = require('./dates');
 const ROOT = path.join(__dirname, '..');
 const PUBLIC = path.join(ROOT, 'public');
 // 評価ページを出すか（開発時だけ。Vercel や BENCH=0 では出さない）
-const BENCH = !process.env.VERCEL && process.env.BENCH !== '0';
+const BENCH = !process.env.VERCEL && process.env.NODE_ENV !== 'production' && process.env.BENCH !== '0';
 
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',

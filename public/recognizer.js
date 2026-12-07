@@ -52,6 +52,7 @@
     scanWorker.onerror = (e) => {
       for (const w of waiting.values()) w({ error: e.message || '読み取り機能を読み込めませんでした' });
       waiting.clear();
+      try { scanWorker.terminate(); } catch { /* 無視 */ }
       scanWorker = null;
     };
     return scanWorker;
