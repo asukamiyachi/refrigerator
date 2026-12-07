@@ -1,6 +1,7 @@
-// データベース（SQLite）
-// Node.js 標準の node:sqlite を使うので、追加のインストールは不要です。
-const { DatabaseSync } = require('node:sqlite');
+// データベース（SQLite / Turso）
+// @libsql/client は、手元のファイル（file:〜）にも Turso（libsql://〜）にも同じ書き方でつなげます。
+// ネット越しの Turso に合わせて、すべての操作は非同期（await）です。
+const { createClient } = require('@libsql/client');
 const fs = require('node:fs');
 const path = require('node:path');
 const dates = require('./dates');
@@ -30,11 +31,21 @@ class NotFoundError extends Error {
   }
 }
 
-function openDb(dbPath) {
-  if (dbPath !== ':memory:') fs.mkdirSync(path.dirname(dbPath), { recursive: true });
-  const db = new DatabaseSync(dbPath);
-  db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;');
-  db.exec(`
+
+/**
+ * データベースを開く
+ * - url が libsql:// なら Turso（authToken が必要）
+ * - それ以外はファイルのパスとして扱う（手元・テスト用）
+ */
+async function openDb({ url, authToken, path: filePath }) {
+  let client;
+  if (url) client = createClient({ url, authToken });
+  else {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    client = createClient({ url: 'file:' + filePath });
+  }
+  const db = wrap(client);
+  await client.executeMultiple(`
     CREATE TABLE IF NOT EXISTS items (
       id           INTEGER PRIMARY KEY AUTOINCREMENT,
       name         TEXT    NOT NULL CHECK (length(name) BETWEEN 1 AND 40),
@@ -73,11 +84,38 @@ function openDb(dbPath) {
       key   TEXT PRIMARY KEY,
       value TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS products (
+      barcode    TEXT PRIMARY KEY,
+      found      INTEGER NOT NULL,
+      name       TEXT NOT NULL DEFAULT '',
+      image_url  TEXT NOT NULL DEFAULT '',
+      fetched_at TEXT NOT NULL
+    );
   `);
   return db;
 }
 
-// ---------- 入力検証 ----------
+/** 結果の行を普通のオブジェクト（{列名: 値}）にする */
+function toObjects(rs) {
+  return rs.rows.map((row) => Object.fromEntries(rs.columns.map((c, i) => [c, row[i]])));
+}
+
+/** よく使う形にまとめた小さなラッパー */
+function wrap(client) {
+  return {
+    client,
+    all: async (sql, ...args) => toObjects(await client.execute({ sql, args })),
+    get: async (sql, ...args) => toObjects(await client.execute({ sql, args }))[0],
+    run: async (sql, ...args) => {
+      const r = await client.execute({ sql, args });
+      return { lastInsertRowid: Number(r.lastInsertRowid), changes: r.rowsAffected };
+    },
+    /** 複数の書き込みを1つのトランザクションでまとめて実行（途中で失敗したら全部取り消し） */
+    batch: async (stmts) => client.batch(stmts.map(([sql, ...args]) => ({ sql, args })), 'write'),
+    close: () => client.close(),
+  };
+}
 
 function str(v, field, label, max, required = false) {
   if (v === undefined || v === null) v = '';
@@ -157,79 +195,75 @@ function toItem(row, today = dates.today(), soonDays = DEFAULT_SETTINGS.soonDays
 
 // ---------- 操作 ----------
 
+
+// ---------- 操作 ----------
+
 function createRepo(db) {
   const products = createProducts(db);
-  const getSettings = () => {
+
+  const getSettings = async () => {
     const s = { ...DEFAULT_SETTINGS };
-    for (const r of db.prepare('SELECT key, value FROM settings').all()) {
+    for (const r of await db.all('SELECT key, value FROM settings')) {
       if (r.key in s) s[r.key] = JSON.parse(r.value);
     }
     return s;
   };
 
-  const updateSettings = (input) => {
+  const updateSettings = async (input) => {
     if (!input || typeof input !== 'object') throw new ValidationError('データの形式が正しくありません');
     if (input.soonDays !== undefined) {
       const n = input.soonDays;
       if (!Number.isInteger(n) || n < 2 || n > 14) throw new ValidationError('期限注意の日数は2〜14日で指定してください', 'soonDays');
-      db.prepare('INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('soonDays', JSON.stringify(n));
+      await db.run('INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', 'soonDays', JSON.stringify(n));
     }
     return getSettings();
   };
 
-  const mapRows = (rows) => {
+  const mapRows = async (rows) => {
     const t = dates.today();
-    const { soonDays } = getSettings();
-    return rows.map((r) => ({ ...toItem(r, t, soonDays), productImage: products.imageFor(r.barcode) }));
+    const { soonDays } = await getSettings();
+    const images = await products.imagesFor(rows.map((r) => r.barcode));
+    return rows.map((r) => ({ ...toItem(r, t, soonDays), productImage: images[r.barcode] || '' }));
   };
 
-  const getRow = (id) => {
-    const row = db.prepare('SELECT * FROM items WHERE id = ?').get(Number(id));
+  const getRow = async (id) => {
+    const row = await db.get('SELECT * FROM items WHERE id = ?', Number(id));
     if (!row) throw new NotFoundError('食材が見つかりません（削除された可能性があります）');
     return row;
   };
 
-  const getItem = (id) => mapRows([getRow(id)])[0];
+  const getItem = async (id) => (await mapRows([await getRow(id)]))[0];
 
-  const rememberBarcode = (barcode, name) => {
-    if (!barcode) return;
-    db.prepare(
-      'INSERT INTO barcode_names(barcode,name,updated_at) VALUES (?,?,?) ON CONFLICT(barcode) DO UPDATE SET name=excluded.name, updated_at=excluded.updated_at'
-    ).run(barcode, name, dates.nowString());
-  };
+  const rememberStmt = (barcode, name) => [
+    'INSERT INTO barcode_names(barcode,name,updated_at) VALUES (?,?,?) ON CONFLICT(barcode) DO UPDATE SET name=excluded.name, updated_at=excluded.updated_at',
+    barcode, name, dates.nowString(),
+  ];
 
-  const insert = (data) => {
+  const insertStmt = (d, now) => [
+    `INSERT INTO items(name,quantity,storage,location,expiry_type,expiry_date,barcode,note,photo,status,created_at,updated_at)
+     VALUES (?,?,?,?,?,?,?,?,?,'active',?,?) RETURNING id`,
+    d.name, d.quantity, d.storage, d.location, d.expiryType, d.expiryDate, d.barcode, d.note, d.photo, now, now,
+  ];
+
+  /** 登録（1件でも複数でも）。全件を1つのトランザクションで書き込む */
+  const insertAll = async (valid) => {
     const now = dates.nowString();
-    const r = db
-      .prepare(
-        `INSERT INTO items(name,quantity,storage,location,expiry_type,expiry_date,barcode,note,photo,status,created_at,updated_at)
-         VALUES (?,?,?,?,?,?,?,?,?,'active',?,?)`
-      )
-      .run(data.name, data.quantity, data.storage, data.location, data.expiryType, data.expiryDate, data.barcode, data.note, data.photo, now, now);
-    rememberBarcode(data.barcode, data.name);
-    if (data.barcode) products.lookup(data.barcode).catch(() => {}); // 商品画像を裏で取得しておく
-    return Number(r.lastInsertRowid);
-  };
-
-  /** トランザクション：途中で失敗したら全部取り消す */
-  const tx = (fn) => {
-    db.exec('BEGIN');
-    try {
-      const result = fn();
-      db.exec('COMMIT');
-      return result;
-    } catch (e) {
-      db.exec('ROLLBACK');
-      throw e;
+    const stmts = [];
+    for (const d of valid) {
+      stmts.push(insertStmt(d, now));
+      if (d.barcode) stmts.push(rememberStmt(d.barcode, d.name));
     }
+    const results = await db.batch(stmts);
+    const ids = results.filter((r) => r.columns.includes('id')).map((r) => Number(r.rows[0][0]));
+    // 商品画像を調べてキャッシュしておく（失敗しても登録には影響しない）
+    await Promise.all([...new Set(valid.map((d) => d.barcode).filter(Boolean))].map((c) => products.lookup(c).catch(() => {})));
+    return ids;
   };
 
-  const await_lookup = (code) => products.lookup(code).catch(() => {});
-
-  const createItem = (input) => getItem(insert(validateItem(input)));
+  const createItem = async (input) => getItem((await insertAll([validateItem(input)]))[0]);
 
   /** まとめて登録。1件でも不正なら何も登録しない */
-  const createItems = (list) => {
+  const createItems = async (list) => {
     if (!Array.isArray(list) || list.length === 0) throw new ValidationError('登録する食材がありません');
     if (list.length > 100) throw new ValidationError('一度に登録できるのは100件までです');
     const valid = list.map((input, i) => {
@@ -243,62 +277,78 @@ function createRepo(db) {
         throw e;
       }
     });
-    const ids = tx(() => valid.map(insert));
-    return ids.map(getItem);
+    const ids = await insertAll(valid);
+    return Promise.all(ids.map(getItem));
   };
 
-  const updateItem = (id, input) => {
-    const row = getRow(id);
-    const v = validateItem(input, true);
-    const cols = { name: 'name', quantity: 'quantity', storage: 'storage', location: 'location', expiryType: 'expiry_type', expiryDate: 'expiry_date', barcode: 'barcode', note: 'note', photo: 'photo' };
+  const COLS = { name: 'name', quantity: 'quantity', storage: 'storage', location: 'location', expiryType: 'expiry_type', expiryDate: 'expiry_date', barcode: 'barcode', note: 'note', photo: 'photo' };
+  const updateStmts = (row, v) => {
     const keys = Object.keys(v);
-    if (keys.length === 0) return getItem(id);
-    const sets = keys.map((k) => `${cols[k]} = ?`).join(', ');
-    db.prepare(`UPDATE items SET ${sets}, updated_at = ? WHERE id = ?`).run(...keys.map((k) => v[k]), dates.nowString(), row.id);
-    const after = getRow(id);
-    rememberBarcode(after.barcode, after.name);
-    if (v.barcode) await_lookup(v.barcode);
+    if (keys.length === 0) return [];
+    const stmts = [[`UPDATE items SET ${keys.map((k) => `${COLS[k]} = ?`).join(', ')}, updated_at = ? WHERE id = ?`, ...keys.map((k) => v[k]), dates.nowString(), row.id]];
+    const barcode = v.barcode ?? row.barcode;
+    if (barcode) stmts.push(rememberStmt(barcode, v.name ?? row.name));
+    return stmts;
+  };
+
+  const updateItem = async (id, input) => {
+    const row = await getRow(id);
+    const v = validateItem(input, true);
+    const stmts = updateStmts(row, v);
+    if (stmts.length) await db.batch(stmts);
+    if (v.barcode) await products.lookup(v.barcode).catch(() => {});
     return getItem(id);
   };
 
-  /** 使い切り(used)・廃棄(discarded)・在庫に戻す(restored) */
-  const finishItems = (ids, action) => {
-    if (!['used', 'discarded', 'restored'].includes(action)) throw new ValidationError('操作の種類が正しくありません');
+  const uniqIds = (ids) => {
     if (!Array.isArray(ids) || ids.length === 0) throw new ValidationError('食材を選んでください');
-    const uniq = [...new Set(ids.map(Number))];
-    return tx(() =>
-      uniq.map((id) => {
-        const row = getRow(id);
-        const now = dates.nowString();
-        if (action === 'restored') {
-          if (row.status === 'active') throw new ValidationError(`「${row.name}」はすでに在庫にあります`);
-          db.prepare("UPDATE items SET status='active', finished_at=NULL, updated_at=? WHERE id=?").run(now, id);
-        } else {
-          if (row.status !== 'active') throw new ValidationError(`「${row.name}」はすでに${row.status === 'used' ? '使い切り' : '廃棄'}済みです`);
-          db.prepare('UPDATE items SET status=?, finished_at=?, updated_at=? WHERE id=?').run(action, now, now, id);
-        }
-        db.prepare('INSERT INTO history(item_id,item_name,action,at) VALUES (?,?,?,?)').run(id, row.name, action, now);
-        return getItem(id);
-      })
-    );
+    return [...new Set(ids.map(Number))];
+  };
+
+  /** 使い切り(used)・廃棄(discarded)・在庫に戻す(restored)。先に全件を確認してから、まとめて書き込む */
+  const finishItems = async (ids, action) => {
+    if (!['used', 'discarded', 'restored'].includes(action)) throw new ValidationError('操作の種類が正しくありません');
+    const list = uniqIds(ids);
+    const rows = [];
+    for (const id of list) rows.push(await getRow(id));
+    const now = dates.nowString();
+    const stmts = [];
+    for (const row of rows) {
+      if (action === 'restored') {
+        if (row.status === 'active') throw new ValidationError(`「${row.name}」はすでに在庫にあります`);
+        stmts.push(["UPDATE items SET status='active', finished_at=NULL, updated_at=? WHERE id=?", now, row.id]);
+      } else {
+        if (row.status !== 'active') throw new ValidationError(`「${row.name}」はすでに${row.status === 'used' ? '使い切り' : '廃棄'}済みです`);
+        stmts.push(['UPDATE items SET status=?, finished_at=?, updated_at=? WHERE id=?', action, now, now, row.id]);
+      }
+      stmts.push(['INSERT INTO history(item_id,item_name,action,at) VALUES (?,?,?,?)', row.id, row.name, action, now]);
+    }
+    await db.batch(stmts);
+    return Promise.all(list.map(getItem));
   };
 
   /** まとめて保存場所を変更 */
-  const moveItems = (ids, storage) => {
+  const moveItems = async (ids, storage) => {
     if (!STORAGES.includes(storage)) throw new ValidationError('保存場所を選んでください', 'storage');
-    if (!Array.isArray(ids) || ids.length === 0) throw new ValidationError('食材を選んでください');
-    return tx(() => [...new Set(ids.map(Number))].map((id) => updateItem(id, { storage, location: '' })));
+    const list = uniqIds(ids);
+    const stmts = [];
+    for (const id of list) stmts.push(...updateStmts(await getRow(id), { storage, location: '' }));
+    await db.batch(stmts);
+    return Promise.all(list.map(getItem));
   };
 
-  /** 登録の取り消し（間違えて登録したとき用。履歴に残さない完全削除） */
-  const deleteItem = (id) => {
-    const row = getRow(id);
-    db.prepare('DELETE FROM items WHERE id = ?').run(row.id);
+  /** 登録の取り消し（間違えて登録したとき用。食材は完全削除、履歴は名前だけ残す） */
+  const deleteItem = async (id) => {
+    const row = await getRow(id);
+    await db.batch([
+      ['UPDATE history SET item_id = NULL WHERE item_id = ?', row.id],
+      ['DELETE FROM items WHERE id = ?', row.id],
+    ]);
     return { id: row.id };
   };
 
   /** 一覧（検索・絞り込み・並び替え） */
-  const listItems = (q = {}) => {
+  const listItems = async (q = {}) => {
     const where = [];
     const params = [];
     const status = q.status || 'active';
@@ -319,7 +369,8 @@ function createRepo(db) {
     }
     const t = dates.today();
     if (q.due) {
-      const map = { expired: ['<', t], today: ['<=', t], tomorrow: ['<=', dates.addDays(t, 1)], soon: ['<=', dates.addDays(t, getSettings().soonDays)] };
+      const soonDays = (await getSettings()).soonDays;
+      const map = { expired: ['<', t], today: ['<=', t], tomorrow: ['<=', dates.addDays(t, 1)], soon: ['<=', dates.addDays(t, soonDays)] };
       if (!map[q.due]) throw new ValidationError('due が正しくありません');
       where.push(`expiry_date ${map[q.due][0]} ?`);
       params.push(map[q.due][1]);
@@ -334,16 +385,15 @@ function createRepo(db) {
     const order = sorts[q.sort || 'expiry'];
     if (!order) throw new ValidationError('sort が正しくありません');
     const limit = q.limit ? Math.min(Math.max(1, Number(q.limit) || 50), 500) : 500;
-    const rows = db.prepare(`SELECT * FROM items WHERE ${where.join(' AND ')} ORDER BY ${order} LIMIT ${limit}`).all(...params);
-    return mapRows(rows);
+    return mapRows(await db.all(`SELECT * FROM items WHERE ${where.join(' AND ')} ORDER BY ${order} LIMIT ${limit}`, ...params));
   };
 
   /** ホーム・今日画面用の集計 */
-  const summary = () => {
+  const summary = async () => {
     const t = dates.today();
     const tomorrow = dates.addDays(t, 1);
-    const settings = getSettings();
-    const active = listItems({ status: 'active' });
+    const settings = await getSettings();
+    const active = await listItems({ status: 'active' });
     const byStorage = { fridge: 0, freezer: 0, pantry: 0 };
     for (const it of active) byStorage[it.storage]++;
 
@@ -354,25 +404,19 @@ function createRepo(db) {
 
     // 今日の使い切りミッション：
     //   期限が明日までの在庫 ＋ 今日「使い切り」にした（期限が明日までだった）食材
-    const usedToday = mapRows(
-      db
-        .prepare("SELECT * FROM items WHERE status='used' AND substr(finished_at,1,10)=? AND expiry_date <= ? ORDER BY finished_at")
-        .all(t, tomorrow)
+    const usedToday = await mapRows(
+      await db.all("SELECT * FROM items WHERE status='used' AND substr(finished_at,1,10)=? AND expiry_date <= ? ORDER BY finished_at", t, tomorrow)
     );
     const missionTargets = [...dueToday, ...dueTomorrow];
-    const mission = {
-      items: [...missionTargets, ...usedToday],
-      done: usedToday.length,
-      total: missionTargets.length + usedToday.length,
-    };
+    const mission = { items: [...missionTargets, ...usedToday], done: usedToday.length, total: missionTargets.length + usedToday.length };
 
     // 今週（今日を含む7日間）に使い切り・廃棄した数
     const weekStart = dates.addDays(t, -6);
-    const week = db
-      .prepare("SELECT status, COUNT(*) AS n FROM items WHERE status IN ('used','discarded') AND substr(finished_at,1,10) BETWEEN ? AND ? GROUP BY status")
-      .all(weekStart, t);
-    const used = week.find((r) => r.status === 'used')?.n ?? 0;
-    const discarded = week.find((r) => r.status === 'discarded')?.n ?? 0;
+    const week = await db.all(
+      "SELECT status, COUNT(*) AS n FROM items WHERE status IN ('used','discarded') AND substr(finished_at,1,10) BETWEEN ? AND ? GROUP BY status", weekStart, t
+    );
+    const used = Number(week.find((r) => r.status === 'used')?.n ?? 0);
+    const discarded = Number(week.find((r) => r.status === 'discarded')?.n ?? 0);
 
     return {
       today: t,
@@ -394,16 +438,16 @@ function createRepo(db) {
       soon,
       mission,
       week: { from: weekStart, to: t, used, discarded },
-      recent: listItems({ status: 'active', sort: 'created', limit: 5 }),
+      recent: await listItems({ status: 'active', sort: 'created', limit: 5 }),
     };
   };
 
-  const history = (limit = 50) =>
-    db.prepare('SELECT id, item_id AS itemId, item_name AS itemName, action, at FROM history ORDER BY id DESC LIMIT ?').all(Math.min(Number(limit) || 50, 500));
+  const history = async (limit = 50) =>
+    db.all('SELECT id, item_id AS itemId, item_name AS itemName, action, at FROM history ORDER BY id DESC LIMIT ?', Math.min(Number(limit) || 50, 500));
 
-  const barcodeName = (code) => db.prepare('SELECT name FROM barcode_names WHERE barcode = ?').get(code)?.name || null;
+  const barcodeName = async (code) => (await db.get('SELECT name FROM barcode_names WHERE barcode = ?', code))?.name || null;
 
-  const photoInUse = (file) => !!db.prepare('SELECT 1 FROM items WHERE photo = ? LIMIT 1').get(file);
+  const photoInUse = async (file) => !!(await db.get('SELECT 1 AS x FROM items WHERE photo = ? LIMIT 1', file));
 
   return {
     products, getSettings, updateSettings, getItem, createItem, createItems, updateItem,

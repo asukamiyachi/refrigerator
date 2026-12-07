@@ -21,8 +21,8 @@ const MIME = {
 const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/heic', 'image/heif', 'image/webp', 'image/gif', 'image/tiff'];
 const MAX_UPLOAD = 20 * 1024 * 1024;
 
-function createApp({ dbPath, dataDir }) {
-  const db = openDb(dbPath);
+async function createApp({ dbPath, dataDir, dbUrl, dbAuthToken }) {
+  const db = await openDb(dbUrl ? { url: dbUrl, authToken: dbAuthToken } : { path: dbPath });
   const repo = createRepo(db);
   const uploadDir = path.join(dataDir, 'uploads');
   fs.mkdirSync(uploadDir, { recursive: true });
@@ -30,7 +30,7 @@ function createApp({ dbPath, dataDir }) {
   // 起動時：どの食材にも使われていない1日以上前のアップロード画像を片付ける
   for (const f of fs.readdirSync(uploadDir)) {
     const p = path.join(uploadDir, f);
-    if (Date.now() - fs.statSync(p).mtimeMs > 86400000 && !repo.photoInUse(f)) fs.rmSync(p, { force: true });
+    if (Date.now() - fs.statSync(p).mtimeMs > 86400000 && !(await repo.photoInUse(f))) fs.rmSync(p, { force: true });
   }
 
   const send = (res, status, body) => {
@@ -86,9 +86,9 @@ function createApp({ dbPath, dataDir }) {
 
   // ---------- ルーティング ----------
   const routes = [
-    ['GET', /^\/api\/summary$/, () => {
-      const s = repo.summary();
-      return { ...s, recipes: recommend(repo.listItems({ status: 'active' })) };
+    ['GET', /^\/api\/summary$/, async () => {
+      const s = await repo.summary();
+      return { ...s, recipes: recommend(await repo.listItems({ status: 'active' })) };
     }],
     ['GET', /^\/api\/items$/, (_req, _m, url) => repo.listItems(Object.fromEntries(url.searchParams))],
     ['POST', /^\/api\/items$/, async (req) => repo.createItem(await readJson(req)), 201],
@@ -106,7 +106,7 @@ function createApp({ dbPath, dataDir }) {
     ['GET', /^\/api\/settings$/, () => repo.getSettings()],
     ['PUT', /^\/api\/settings$/, async (req) => repo.updateSettings(await readJson(req))],
     ['GET', /^\/api\/catalog$/, () => FOODS.map(({ name, image, storage, expiryType, days }) => ({ name, image, storage, expiryType, days }))],
-    ['GET', /^\/api\/status$/, async () => ({ today: dates.today(), recognition: await ensureEngine(), temporary: !!process.env.VERCEL })],
+    ['GET', /^\/api\/status$/, async () => ({ today: dates.today(), recognition: await ensureEngine(), temporary: !!process.env.VERCEL && !process.env.TURSO_DATABASE_URL })],
     ['POST', /^\/api\/uploads$/, async (req) => {
       const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
       if (!IMAGE_TYPES.includes(type)) throw new ValidationError('画像ファイル（JPEG・PNG・HEIC・WebP）を選んでください');
@@ -120,9 +120,9 @@ function createApp({ dbPath, dataDir }) {
       if (!ok) throw new ValidationError('この画像は読み込めませんでした（壊れているか、未対応の形式です）');
       return { id: id + '.jpg', url: `/uploads/${id}.jpg` };
     }, 201],
-    ['DELETE', /^\/api\/uploads\/([a-z0-9-]+\.jpg)$/, (_r, m) => {
+    ['DELETE', /^\/api\/uploads\/([a-z0-9-]+\.jpg)$/, async (_r, m) => {
       const p = uploadPath(m[1]);
-      if (repo.photoInUse(m[1])) return { id: m[1], kept: true }; // 登録済み食材の写真は消さない
+      if (await repo.photoInUse(m[1])) return { id: m[1], kept: true }; // 登録済み食材の写真は消さない
       fs.rmSync(p, { force: true });
       return { id: m[1], deleted: true };
     }],
@@ -187,12 +187,13 @@ if (require.main === module) {
   const dataDir = process.env.DATA_DIR || path.join(ROOT, 'data');
   const dbPath = process.env.DB_PATH || path.join(dataDir, 'app.db');
   const port = Number(process.env.PORT || 3000);
-  const { handler } = createApp({ dbPath, dataDir });
+  createApp({ dbPath, dataDir, dbUrl: process.env.TURSO_DATABASE_URL, dbAuthToken: process.env.TURSO_AUTH_TOKEN }).then(({ handler }) => {
   // 127.0.0.1 だけで待ち受ける＝このMacからしか開けない（外部公開しない）
   http.createServer(handler).listen(port, '127.0.0.1', () => {
     console.log(`もんすたーれいぞうこ: http://localhost:${port}`);
-    console.log(`データ: ${dbPath}`);
+    console.log(`データ: ${process.env.TURSO_DATABASE_URL ? 'Turso（' + process.env.TURSO_DATABASE_URL + '）' : dbPath}`);
     ensureEngine().then((r) => console.log(r.ok ? '画像認識: 使用可能（macOS Vision）' : '画像認識: 使用不可 - ' + r.reason));
+  });
   });
 }
 

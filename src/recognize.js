@@ -237,8 +237,11 @@ function buildCandidates(raw, lookupBarcode = () => null, today = dates.today())
 
 async function recognizeImage(imagePath, lookupBarcode, today) {
   const raw = await runVision(imagePath);
+  // 覚えているバーコード名を先に（非同期で）まとめて引いておく
+  const known = {};
+  for (const b of raw.barcodes) known[b.value] = await lookupBarcode(b.value);
   return {
-    candidates: buildCandidates(raw, lookupBarcode, today),
+    candidates: buildCandidates(raw, (code) => known[code] || null, today),
     raw: { texts: raw.texts.map((t) => t.text), barcodes: raw.barcodes.map((b) => b.value), labels: raw.labels.slice(0, 5) },
   };
 }

@@ -14,7 +14,7 @@ const { findDates, buildCandidates } = require('../src/recognize');
 
 async function setup() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'monster-test-'));
-  const app = createApp({ dbPath: path.join(dir, 'test.db'), dataDir: dir });
+  const app = await createApp({ dbPath: path.join(dir, 'test.db'), dataDir: dir });
   const server = http.createServer(app.handler);
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = () => `http://127.0.0.1:${server.address().port}`;
@@ -150,14 +150,14 @@ test('使い切り・廃棄・戻す・ミッションと今週の集計', async
 test('サーバーを作り直してもデータが残る（永続化）', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'monster-test-'));
   try {
-    const a = createApp({ dbPath: path.join(dir, 'p.db'), dataDir: dir });
-    const created = a.repo.createItem(milk);
-    a.repo.updateSettings({ soonDays: 5 });
+    const a = await createApp({ dbPath: path.join(dir, 'p.db'), dataDir: dir });
+    const created = await a.repo.createItem(milk);
+    await a.repo.updateSettings({ soonDays: 5 });
     a.db.close();
-    const b = createApp({ dbPath: path.join(dir, 'p.db'), dataDir: dir });
-    assert.equal(b.repo.getItem(created.id).name, '牛乳');
-    assert.equal(b.repo.getSettings().soonDays, 5);
-    assert.equal(b.repo.barcodeName('x'), null);
+    const b = await createApp({ dbPath: path.join(dir, 'p.db'), dataDir: dir });
+    assert.equal((await b.repo.getItem(created.id)).name, '牛乳');
+    assert.equal((await b.repo.getSettings()).soonDays, 5);
+    assert.equal(await b.repo.barcodeName('x'), null);
     b.db.close();
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
