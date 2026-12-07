@@ -130,7 +130,7 @@ async function createApp({ dbPath, dataDir, dbUrl, dbAuthToken }) {
     {
       return enrich(await recognizeImage(uploadPath(m[1]), (code) => repo.barcodeName(code), dates.today()));
     }],
-    // スマホのブラウザ内で読んだバーコードから候補を作る（サーバーの画像認識が無い環境用）
+    // スマホのブラウザ内で読んだバーコード・文字から候補を作る（サーバーの画像認識が無い環境用）
     ['POST', /^\/api\/barcodes\/candidates$/, async (req) => {
       const body = await readJson(req);
       const list = Array.isArray(body.barcodes) ? body.barcodes.slice(0, 20) : [];
@@ -142,11 +142,20 @@ async function createApp({ dbPath, dataDir, dbUrl, dbAuthToken }) {
         const n = (v) => Math.min(1, Math.max(0, Number(v) || 0));
         barcodes.push({ value, box: { x: n(bx.x), y: n(bx.y), w: n(bx.w), h: n(bx.h) } });
       }
+      // スマホで読んだ文字（期限の日付・食材名を探す）
+      const texts = [];
+      for (const t of Array.isArray(body.texts) ? body.texts.slice(0, 300) : []) {
+        const text = String(t?.text || '').slice(0, 200).trim();
+        if (!text) continue;
+        const bx = t.box || {};
+        const n = (v) => Math.min(1, Math.max(0, Number(v) || 0));
+        texts.push({ text, confidence: n(t.confidence), box: { x: n(bx.x), y: n(bx.y), w: n(bx.w), h: n(bx.h) } });
+      }
       const known = {};
       for (const b of barcodes) known[b.value] = await repo.barcodeName(b.value);
       return enrich({
-        candidates: buildCandidates({ texts: [], barcodes, labels: [] }, (c) => known[c] || null, dates.today()),
-        raw: { texts: [], barcodes: barcodes.map((b) => b.value), labels: [] },
+        candidates: buildCandidates({ texts, barcodes, labels: [] }, (c) => known[c] || null, dates.today()),
+        raw: { texts: texts.map((t) => t.text), barcodes: barcodes.map((b) => b.value), labels: [] },
       });
     }],
   ];

@@ -467,10 +467,61 @@ async function scanBarcodes(src) {
   }
   return [...found.values()];
 }
+// 文字読み取り（Tesseract.js・日本語）。初回だけ約6MBを読み込む
+let ocrWorker = null;
+async function getOcr() {
+  if (ocrWorker) return ocrWorker;
+  ocrWorker = (async () => {
+    if (!window.Tesseract) {
+      await new Promise((ok, ng) => {
+        const s = document.createElement('script');
+        s.src = '/vendor/ocr/tesseract.min.js';
+        s.onload = ok; s.onerror = () => ng(new Error('文字読み取りを読み込めませんでした'));
+        document.head.appendChild(s);
+      });
+    }
+    return window.Tesseract.createWorker('jpn', 1, {
+      workerPath: '/vendor/ocr/worker.min.js', corePath: '/vendor/ocr/core', langPath: '/vendor/ocr/lang', gzip: true,
+    });
+  })();
+  ocrWorker.catch(() => { ocrWorker = null; });
+  return ocrWorker;
+}
+async function readTexts(src) {
+  const canvas = toCanvas(await loadBitmap(src), 1600);
+  const W = canvas.width, H = canvas.height;
+  const worker = await getOcr();
+  const { data } = await worker.recognize(canvas, {}, { blocks: true, text: false });
+  const out = [];
+  const push = (ws) => {
+    const text = ws.map((w) => w.text).join('').replace(/\s+/g, '');
+    if (text.length < 2) return;
+    const x0 = Math.min(...ws.map((w) => w.bbox.x0)), y0 = Math.min(...ws.map((w) => w.bbox.y0));
+    const x1 = Math.max(...ws.map((w) => w.bbox.x1)), y1 = Math.max(...ws.map((w) => w.bbox.y1));
+    const conf = ws.reduce((a, w) => a + (w.confidence || 0), 0) / ws.length / 100;
+    out.push({ text, confidence: conf, box: { x: x0 / W, y: y0 / H, w: (x1 - x0) / W, h: (y1 - y0) / H } });
+  };
+  for (const b of data.blocks || []) for (const para of b.paragraphs || []) for (const ln of para.lines || []) {
+    // 横に離れた文字のかたまりは別のラベルとして分ける（2枚並んだラベルが1行につながらないように）
+    const words = (ln.words || []).filter((w) => w.text && w.text.trim()).sort((a, b) => a.bbox.x0 - b.bbox.x0);
+    let seg = [];
+    for (const w of words) {
+      const prev = seg[seg.length - 1];
+      const hgt = Math.max(w.bbox.y1 - w.bbox.y0, prev ? prev.bbox.y1 - prev.bbox.y0 : 0);
+      if (prev && w.bbox.x0 - prev.bbox.x1 > hgt * 1.6) { push(seg); seg = []; }
+      seg.push(w);
+    }
+    if (seg.length) push(seg);
+  }
+  return out;
+}
 async function recognizeLocal(p) {
-  const barcodes = await scanBarcodes(localFiles.get(p.id) || p.url);
-  if (!barcodes.length) return { candidates: [], raw: { texts: [], barcodes: [], labels: [] } };
-  return api('POST', '/api/barcodes/candidates', { barcodes });
+  const src = localFiles.get(p.id) || p.url;
+  const barcodes = await scanBarcodes(src);
+  let texts = [];
+  try { texts = await readTexts(src); } catch (e) { console.warn('OCR', e); }
+  if (!barcodes.length && !texts.length) return { candidates: [], raw: { texts: [], barcodes: [], labels: [] } };
+  return api('POST', '/api/barcodes/candidates', { barcodes, texts });
 }
 
 async function addFiles(files) {

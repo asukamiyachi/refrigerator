@@ -290,5 +290,15 @@ test('スマホで読んだバーコードから候補を作る', async () => {
     assert.equal(r.status, 200);
     assert.deepEqual(r.body.candidates.map((c) => [c.barcode, c.name]), [['4902720152341', '牛乳'], ['4974502800122', '']]);
     assert.equal(r.body.candidates[0].storage, 'fridge');
+    // スマホで読んだ文字から期限の日付を対応付ける
+    const r2 = await t.call('POST', '/api/barcodes/candidates', {
+      barcodes: [{ value: '4974502800122', box: { x: 0.6, y: 0.6, w: 0.3, h: 0.1 } }],
+      texts: [
+        { text: '鶏むね肉', confidence: 0.9, box: { x: 0.6, y: 0.2, w: 0.2, h: 0.08 } },
+        { text: '消費期限2026年12月8日', confidence: 0.9, box: { x: 0.6, y: 0.4, w: 0.3, h: 0.06 } },
+      ],
+    });
+    assert.deepEqual(r2.body.candidates.map((c) => [c.name, c.barcode, c.expiryType, c.expiryDate, c.status]),
+      [['鶏むね肉', '4974502800122', 'consume', '2026-12-08', 'auto']]);
   } finally { t.close(); }
 });
