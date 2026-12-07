@@ -200,6 +200,7 @@ async function route() {
   const page = pages[name] ? name : 'home';
   const params = new URLSearchParams(query || '');
   const navKey = page === 'review' ? 'capture' : page;
+  document.documentElement.classList.toggle('lock-scroll', page === 'capture'); // 撮影画面はスクロールさせない
   document.querySelectorAll('[data-nav]').forEach((a) => {
     if (a.dataset.nav === navKey) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
@@ -348,7 +349,7 @@ function drawCapture() {
 
   let note = '';
   if (cur?.state === 'error') note = `<p class="cap-note ng">${ICON.warn}${esc(cur.error)}</p>`;
-  else if (cur?.state === 'done' && !cur.candidates.length) note = `<p class="cap-note">${ICON.warn}バーコードが見つからなかった…大きく撮るか手入力してね</p>`;
+  else if (cur?.state === 'done' && !cur.candidates.length) note = `<p class="cap-note">${ICON.warn}見つからなかった…大きく撮るか手入力でね</p>`;
 
   let main;
   if (busy) main = `<button class="cap-main" disabled><span class="spinner"></span>読み取り中</button>`;
@@ -380,6 +381,7 @@ function drawCapture() {
       </div>
     </div>`;
 
+  fitStage();
   for (const id of ['file-input', 'cam-input']) {
     const input = document.getElementById(id);
     input.addEventListener('change', () => { addFiles([...input.files]); input.value = ''; });
@@ -525,6 +527,22 @@ async function recognizeLocal(p) {
   if (!barcodes.length && !texts.length) return { candidates: [], raw: { texts: [], barcodes: [], labels: [] } };
   return api('POST', '/api/barcodes/candidates', { barcodes, texts });
 }
+
+/** 撮影画面：ボタンがタブバーに隠れないよう、写真枠の高さを画面の空きに合わせる */
+function fitStage() {
+  const stage = document.getElementById('viewer');
+  const bar = $main.querySelector('.cap-bar');
+  const nav = document.querySelector('nav');
+  if (!stage || !bar || !nav || innerWidth >= 900) { if (stage) stage.style.height = ''; return; }
+  stage.style.height = '';
+  const limit = nav.getBoundingClientRect().top - 12;
+  const over = bar.getBoundingClientRect().bottom - limit;
+  const h = Math.max(160, stage.getBoundingClientRect().height - over);
+  stage.style.height = h + 'px';
+  const img = stage.querySelector('.photo-wrap > img');
+  if (img) img.style.maxHeight = (h - 40) + 'px';
+}
+addEventListener('resize', () => { if (location.hash.startsWith('#/capture')) fitStage(); });
 
 async function addFiles(files) {
   const imgs = files.filter((f) => f.type.startsWith('image/') || /\.(heic|heif)$/i.test(f.name));
@@ -1036,20 +1054,46 @@ actions['item-finish'] = async (el) => {
 // ============ 設定 ============
 
 async function renderSettings(_p, alive) {
-  const [s, st, hist] = await Promise.all([api('GET', '/api/settings'), api('GET', '/api/status'), api('GET', '/api/history?limit=30')]);
+  const [s, sum, hist] = await Promise.all([api('GET', '/api/settings'), api('GET', '/api/summary'), api('GET', '/api/history?limit=20'), getCatalog()]);
   if (!alive()) return;
-  TODAY = st.today;
-  const act = { used: ['使い切り', 'u-used'], discarded: ['廃棄', 'u-discarded'], restored: ['在庫に戻す', 'u-soon'] };
+  TODAY = sum.today;
+  const w = sum.week;
+  const all = w.used + w.discarded;
+  const rate = all ? Math.round((w.used / all) * 100) : null;
+  const mon = rate === null ? 'mon-green.png' : rate >= 70 ? 'mon-green.png' : rate >= 40 ? 'mon-yellow.png' : 'mon-red.png';
+  const word = rate === null ? 'まだ記録がないよ' : rate >= 70 ? 'いい感じ！' : rate >= 40 ? 'もう少し！' : '使い切ろう…';
+  const act = { used: ['使い切り', 'used'], discarded: ['廃棄', 'disc'], restored: ['戻した', 'back'] };
+  const rows = hist.map((h, k) => `
+    <li class="hrow" style="--i:${k}">
+      <span class="hphoto ${act[h.action][1]}"><img src="/img/${esc(catalogImage(h.itemName) || 'food-generic.png')}" alt=""></span>
+      <span class="hmeta"><b>${esc(h.itemName)}</b><small>${fmtTime(h.at)}</small></span>
+      <em class="hact ${act[h.action][1]}">${act[h.action][0]}</em>
+    </li>`).join('');
+
   $main.innerHTML = `
-    <h1 class="page-title" style="margin:8px 0 12px">設定</h1>
-    <section class="card settings-card set-row">
-      <div><h2>「もうすぐ」の日数</h2><small>この日数以内を注意に</small></div>
-      <div class="stepper"><button data-action="soon-step" data-d="-1" aria-label="減らす">−</button><b id="soon-v">${s.soonDays}</b><button data-action="soon-step" data-d="1" aria-label="増やす">＋</button></div>
+    <h1 class="page-title set-title">設定</h1>
+    <section class="sweek">
+      <div class="sweek-txt">
+        <h2>今週のきろく</h2>
+        <p class="sweek-rate">${rate === null ? '—' : `<b data-count="${rate}">${rate}</b>%`}<small>${word}</small></p>
+        <div class="sweek-bar" aria-hidden="true"><span style="--w:${all ? (w.used / all) * 100 : 0}%"></span></div>
+        <div class="sweek-n"><span class="u">使い切り <b>${w.used}</b></span><span class="d">廃棄 <b>${w.discarded}</b></span></div>
+      </div>
+      <img class="sweek-mon" src="/img/${mon}" alt="">
     </section>
-    <section class="card settings-card">
-      <h2>最近の記録</h2>
-      ${hist.length ? `<ul class="hist">${hist.map((h) => `<li><span class="badge ${act[h.action][1]}">${act[h.action][0]}</span>${esc(h.itemName)}<time>${fmtTime(h.at)}</time></li>`).join('')}</ul>` : '<p>まだ記録はありません。</p>'}
-    </section>`;
+
+    <h2 class="sgroup tgroup">注意の目安</h2>
+    <section class="sgroup-card">
+      <div class="srow-set">
+        <span class="sico">${ICON.warn}</span>
+        <span class="hmeta"><b>「もうすぐ」の日数</b><small>この日数以内を注意に</small></span>
+        <div class="stepper"><button data-action="soon-step" data-d="-1" aria-label="減らす">−</button><b id="soon-v">${s.soonDays}</b><button data-action="soon-step" data-d="1" aria-label="増やす">＋</button></div>
+      </div>
+    </section>
+
+    <h2 class="sgroup tgroup">最近の記録</h2>
+    ${hist.length ? `<ul class="sgroup-card hlist">${rows}</ul>` : '<div class="tempty"><img src="/img/mon-green.png" alt=""><p>まだ記録はありません</p></div>'}
+    <div style="height:96px"></div>`;
 }
 let soonTimer;
 actions['soon-step'] = (el) => {

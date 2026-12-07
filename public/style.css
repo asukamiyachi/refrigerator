@@ -1021,3 +1021,50 @@ input, select, textarea { -webkit-user-select: text; user-select: text; }
 main:not(.enter) .thero, main:not(.enter) .trow, main:not(.enter) .tre, main:not(.enter) .rcard { animation: none; }
 .toast { white-space: nowrap; max-width: calc(100vw - 32px); }
 main:not(.enter) .srow { animation: none; }
+
+/* ===== v7: 設定画面（スマホ向け） ===== */
+.set-title { margin: 6px 0 12px; }
+.sweek { position: relative; overflow: hidden; display: flex; align-items: center; padding: 18px 16px; border-radius: 28px; box-shadow: var(--shadow);
+  background: radial-gradient(120% 140% at 0% 0%, #f0fbf5 0%, #d9f2e6 60%, #c6ebd9 100%); animation: rise .45s cubic-bezier(.2,.9,.3,1) both; }
+.sweek-txt { flex: 1; min-width: 0; position: relative; z-index: 1; padding-right: 84px; }
+.sweek h2 { margin: 0; font-size: 13px; font-weight: 800; letter-spacing: .12em; color: var(--teal-dark); }
+.sweek-rate { margin: 2px 0 10px; display: flex; align-items: baseline; gap: 2px; font-size: 20px; font-weight: 800; }
+.sweek-rate b { font-size: 46px; letter-spacing: -.04em; line-height: 1; color: var(--ink); }
+.sweek-rate small { margin-left: 10px; font-size: 14px; color: var(--teal-dark); }
+.sweek-bar { height: 10px; border-radius: 5px; background: rgba(255,255,255,.75); overflow: hidden; }
+.sweek-bar span { display: block; height: 100%; width: var(--w); border-radius: 5px; background: linear-gradient(90deg, #3cc09b, var(--teal)); animation: barIn 1s cubic-bezier(.2,.9,.3,1) both .2s; }
+@keyframes barIn { from { width: 0; } }
+.sweek-n { display: flex; gap: 14px; margin-top: 8px; font-size: 12px; font-weight: 800; color: var(--ink-2); }
+.sweek-n b { font-size: 15px; }
+.sweek-n .u b { color: var(--teal); } .sweek-n .d b { color: #8d7b6d; }
+.sweek-mon { position: absolute; right: -4px; bottom: -8px; width: 104px; animation: bob 2.8s ease-in-out infinite; }
+.sgroup-card { list-style: none; margin: 0; padding: 4px 0; background: var(--card); border-radius: 22px; box-shadow: 0 2px 10px rgba(120,90,50,.07); }
+.srow-set { display: grid; grid-template-columns: 40px 1fr auto; align-items: center; gap: 12px; padding: 10px 12px; }
+.sico { width: 40px; height: 40px; border-radius: 12px; background: var(--orange-soft); display: grid; place-items: center; }
+.sico svg { width: 20px; height: 20px; fill: none; stroke: var(--orange); stroke-width: 2.2; }
+.hmeta { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.hmeta b { font-size: 15px; font-weight: 800; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hmeta small { font-size: 11.5px; font-weight: 700; color: var(--muted); }
+.srow-set .stepper button { width: 36px; height: 36px; font-size: 18px; }
+.srow-set .stepper b { min-width: 28px; font-size: 18px; }
+.hlist { padding: 4px 0; }
+.hrow { display: grid; grid-template-columns: 44px 1fr auto; align-items: center; gap: 12px; padding: 8px 14px 8px 10px; }
+.hrow + .hrow { border-top: 1px solid var(--line); }
+main.enter .hrow { animation: rise .35s cubic-bezier(.2,.9,.3,1) both; animation-delay: calc(200ms + min(var(--i), 10) * 35ms); }
+.hphoto { width: 44px; height: 44px; border-radius: 14px; display: grid; place-items: center; background: linear-gradient(160deg, #e6f6ee, #cdeadc); }
+.hphoto.disc { background: linear-gradient(160deg, #efebe6, #e0d8cf); }
+.hphoto.disc img { filter: grayscale(.7); opacity: .8; }
+.hphoto.back { background: linear-gradient(160deg, #efe9fd, #ddd2fa); }
+.hphoto img { width: 84%; height: 84%; object-fit: contain; }
+.hact { font-style: normal; font-size: 11.5px; font-weight: 800; padding: 4px 10px; border-radius: 10px; }
+.hact.used { background: var(--green-soft); color: var(--teal-dark); }
+.hact.disc { background: var(--gray-soft); color: #8d7b6d; }
+.hact.back { background: var(--purple-soft); color: #6a4fbf; }
+@media (min-width: 900px) { .sweek, .sgroup-card, .tgroup { max-width: 640px; } }
+
+/* ===== 撮影画面はスクロールさせない（画面の高さに合わせて写真枠を縮める） ===== */
+html.lock-scroll, html.lock-scroll body { overflow: hidden; overscroll-behavior: none; height: 100%; }
+html.lock-scroll body { position: fixed; inset: 0; width: 100%; }
+html.lock-scroll .stage { height: max(180px, calc(100dvh - 400px - env(safe-area-inset-bottom))); }
+html.lock-scroll .stage .photo-wrap > img { max-height: calc(max(180px, calc(100dvh - 400px - env(safe-area-inset-bottom))) - 40px); }
+@media (min-width: 900px) { html.lock-scroll .stage { height: calc(100dvh - 160px); } html.lock-scroll .stage .photo-wrap > img { max-height: calc(100dvh - 200px); } }
