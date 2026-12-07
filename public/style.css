@@ -1188,3 +1188,24 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 .thero-mon { width: 78px; right: 4px; bottom: 2px; opacity: .95; }
 .thero-week { position: relative; z-index: 1; }
 @media (max-width: 380px) { .ring.big { width: 80px; height: 80px; } .ring.big span { width: 62px; height: 62px; font-size: 26px; } .thero-mon { width: 70px; } }
+
+/* ===== モンスターの目（共通） ===== */
+.mon-eyes { position: relative; display: inline-block; line-height: 0; }
+.mon-eyes > img { display: block; width: 100%; height: auto; }
+.mon-eyes .eye { position: absolute; left: calc(var(--x) - var(--w) / 2); top: calc(var(--y) - var(--h) / 2); width: var(--w); height: var(--h); border-radius: 50%; background: var(--c); }
+.mon-eyes .eye::after { content: ""; position: absolute; left: 50%; top: 50%; width: var(--pw, 43%); height: var(--ph, 65%); transform: translate(-50%, -50%); border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #fff 0 18%, transparent 20%), #3b2a20; animation: blink 4.5s infinite; }
+.mon-eyes .eye.r::after { animation-delay: .04s; }
+.stage-empty .mon-eyes { width: min(46%, 180px); filter: drop-shadow(0 14px 16px rgba(23,118,95,.22)); animation: bob 2.6s ease-in-out infinite; position: relative; }
+.stage-empty .mon-eyes img { width: 100%; animation: none; filter: none; }
+.sheet-head .mon-eyes { width: 64px; flex: none; }
+.hhero-mon.mon-eyes, .thero-mon.mon-eyes { position: absolute; }
+.ring-ok { display: grid; place-items: center; }
+.ring-ok svg { width: 30px; height: 30px; fill: none; stroke: var(--teal); stroke-width: 3; }
+.thero.clear .ring { background: conic-gradient(var(--teal) calc(var(--p) * 1%), #cfe9dd 0); }
+.thero.clear .thero-txt h1 { color: var(--teal-dark); }
+.hstart { display: grid; grid-template-columns: 76px 1fr auto; align-items: center; gap: 12px; margin-top: 16px; padding: 12px 14px 12px 10px; border-radius: 22px; border: 2px dashed #bfe3d4; text-decoration: none; color: var(--ink); background: rgba(255,255,255,.5); }
+.hstart b { display: block; font-size: 15.5px; font-weight: 800; }
+.hstart small { display: block; font-size: 12px; font-weight: 700; color: var(--muted); margin-top: 2px; }
+.hstart > svg { width: 18px; height: 18px; fill: none; stroke: var(--teal); stroke-width: 2.5; }
+.hstart-mon { width: 76px; }

@@ -104,6 +104,21 @@ function enter(root) {
   countUp(root);
 }
 
+
+/** 目を閉じている絵のモンスターに、開いた目を重ねて描く（まばたき付き）。位置は絵ごとの割合 */
+const MON_EYES = {
+  'mon-chef.png': { c: '#fdc5bb', w: 11, h: 12, l: [36, 44], r: [60, 44] },
+  'mon-earth.png': { c: '#eff6f1', w: 14, h: 11, l: [37.9, 47.5], r: [61.4, 44.2], pw: '36%', ph: '68%' },
+  'mon-camera-big.png': { c: '#fcf7ea', w: 11.5, h: 11, l: [40, 44.1], r: [66, 36.6] },
+  'mon-camera.png': { c: '#fbf7ee', w: 11, h: 11, l: [38.2, 44.1], r: [62.9, 38.6] },
+};
+function monImg(file, cls = '') {
+  const e = MON_EYES[file];
+  if (!e) return `<img class="${cls}" src="/img/${file}" alt="">`;
+  const eye = (side, [x, y]) => `<i class="eye ${side}" style="--x:${x}%;--y:${y}%;--w:${e.w}%;--h:${e.h}%;--c:${e.c};${e.pw ? `--pw:${e.pw};--ph:${e.ph};` : ''}"></i>`;
+  return `<span class="mon-eyes ${cls}"><img src="/img/${file}" alt="">${eye('l', e.l)}${eye('r', e.r)}</span>`;
+}
+
 const STORAGE_LABEL = { fridge: '冷蔵', freezer: '冷凍', pantry: '常温' };
 const EXPIRY_LABEL = { consume: '消費期限', best: '賞味期限' };
 const URGENCY_LABEL = { expired: '期限切れ', today: '今日まで', tomorrow: '明日まで', soon: 'もうすぐ', ok: '余裕あり' };
@@ -281,7 +296,7 @@ async function renderHome(_p, alive) {
         <p class="hhero-msg">${line || `今日使うのは<br><b data-count="${urgentN}">0</b>品`}</p>
         <span class="hhero-go">${urgentN ? 'ミッションへ' : '今日の画面'}${ICON.chev}</span>
       </div>
-      ${mood === 'mon-chef.png' ? `<span class="hhero-mon chef-eyes"><img src="/img/mon-chef.png" alt=""><i class="eye l"></i><i class="eye r"></i></span>` : `<img class="hhero-mon" src="/img/${mood}" alt="">`}
+      ${monImg(mood, 'hhero-mon')}
     </a>
 
     <div class="hstats">
@@ -295,6 +310,10 @@ async function renderHome(_p, alive) {
       <button class="round-btn" data-action="manual-add" aria-label="手入力">${ICON.pencil}<span>手入力</span></button>
     </div>
 
+    ${!c.total ? `<a class="hstart" href="#/capture">
+      ${monImg('mon-camera-big.png', 'hstart-mon')}
+      <div><b>まずは1品、撮ってみよう</b><small>バーコードと期限ラベルを写すだけ</small></div>${ICON.chev}
+    </a>` : ''}
     ${picks.length ? `<h2 class="sgroup tgroup">早めに使いたい<a href="#/stock?storage=all">在庫${ICON.chev}</a></h2>
       <div class="rail hrail">${picks.map((it) => foodCard(it)).join('')}</div>` : ''}
 
@@ -333,12 +352,12 @@ function drawCapture() {
   if (!cur) {
     stage = `<button class="stage-empty" data-action="cap-shoot">
         <span class="stage-glow"></span>
-        <img src="/img/mon-camera-big.png" alt="" class="bobbing">
+        ${monImg('mon-camera-big.png', 'bobbing')}
         <b>ラベルを撮ろう</b>
         <small>バーコードから自動で登録</small>
       </button>`;
   } else if (cur.state === 'uploading') {
-    stage = `<div class="stage-empty" role="status"><img src="/img/mon-camera-big.png" alt="" class="bobbing"><b>アップロード中…</b></div>`;
+    stage = `<div class="stage-empty" role="status">${monImg('mon-camera-big.png', 'bobbing')}<b>アップロード中…</b></div>`;
   } else {
     const boxes = (cur.candidates || []).filter((c) => c.box).map((c, k) => {
       const b = c.box;
@@ -1033,16 +1052,16 @@ async function renderToday(_p, alive) {
   }).join('');
 
   setTimeout(() => { window.lastPct = pct; }, 0);
-  const msg = !mi.total ? '今日はお休み' : left === 0 ? 'ぜんぶクリア！' : `あと<b>${left}</b>品`;
+  const msg = !mi.total ? 'お休みの日' : left === 0 ? 'ぜんぶクリア！' : `あと<b>${left}</b>品`;
   $main.innerHTML = `
-    <section class="thero ${mi.total && left === 0 ? 'clear' : ''}" aria-labelledby="h-mission">
-      <div class="ring big" style="--p:${pct};--from:${window.lastPct ?? 0}" role="img" aria-label="ミッション達成 ${mi.done}/${mi.total}"><span>${mi.done}<small>/${mi.total}</small></span></div>
+    <section class="thero ${left === 0 ? 'clear' : ''}" aria-labelledby="h-mission">
+      <div class="ring big" style="--p:${mi.total ? pct : 100};--from:${window.lastPct ?? 0}" role="img" aria-label="ミッション達成 ${mi.done}/${mi.total}"><span>${mi.total ? `${mi.done}<small>/${mi.total}</small>` : `<i class="ring-ok">${ICON.check}</i>`}</span></div>
       <div class="thero-txt">
         <h1 id="h-mission">今日のミッション</h1>
         <p class="thero-msg">${msg}</p>
         ${rate !== null ? `<span class="thero-week" title="今週の使い切り率">今週 ${rate}%</span>` : ''}
       </div>
-      <span class="thero-mon chef-eyes"><img src="/img/mon-chef.png" alt=""><i class="eye l"></i><i class="eye r"></i></span>
+      ${monImg('mon-chef.png', 'thero-mon')}
     </section>
 
     ${mi.total ? `<div class="tlist">${todo.map((it, k) => mrow(it, k, false)).join('')}${done.map((it, k) => mrow(it, todo.length + k, true)).join('')}</div>`
@@ -1130,7 +1149,7 @@ async function renderSettings(_p, alive) {
     <section class="sgroup-card">
       <div class="srow-set">
         <span class="sico">${ICON.warn}</span>
-        <span class="hmeta"><b>注意する日数</b><small>期限まであと何日で知らせる</small></span>
+        <span class="hmeta"><b>注意する日数</b><small>あと何日で注意する</small></span>
         <div class="stepper"><button data-action="soon-step" data-d="-1" aria-label="減らす">−</button><b id="soon-v">${s.soonDays}</b><button data-action="soon-step" data-d="1" aria-label="増やす">＋</button></div>
       </div>
     </section>
@@ -1293,7 +1312,7 @@ actions['manual-add'] = async () => {
   await getCatalog().catch(() => {});
   if (!TODAY) TODAY = (await api('GET', '/api/status').catch(() => ({}))).today || '';
   openDialog(`<div class="sheet-inner">
-    <div class="sheet-head"><img src="/img/mon-camera.png" alt=""><h2 id="dlg-title">手入力で登録</h2>
+    <div class="sheet-head">${monImg('mon-camera.png')}<h2 id="dlg-title">手入力で登録</h2>
       <button class="sheet-close" data-action="close-dialog" aria-label="閉じる">${ICON.close}</button></div>
     <datalist id="dlg-food-names">${(catalog || []).map((c) => `<option value="${esc(c.name)}">`).join('')}</datalist>
     ${itemForm({ name: '', expiryType: 'best', storage: 'fridge', location: '', quantity: '', barcode: '', note: '' }, true)}
