@@ -281,7 +281,7 @@ async function renderHome(_p, alive) {
         <p class="hhero-msg">${line || `今日使うのは<br><b data-count="${urgentN}">0</b>品`}</p>
         <span class="hhero-go">${urgentN ? 'ミッションへ' : '今日の画面'}${ICON.chev}</span>
       </div>
-      <img class="hhero-mon" src="/img/${mood}" alt="">
+      ${mood === 'mon-chef.png' ? `<span class="hhero-mon chef-eyes"><img src="/img/mon-chef.png" alt=""><i class="eye l"></i><i class="eye r"></i></span>` : `<img class="hhero-mon" src="/img/${mood}" alt="">`}
     </a>
 
     <div class="hstats">
@@ -821,7 +821,7 @@ actions['rev-submit'] = async (el) => {
     cap.photos = [];
     cap.review = null;
     saveCap();
-    toast(`${created.length}品を登録しました！`);
+    toast(`${created.length}品を登録しました！`); haptic('success');
     location.hash = '#/stock?storage=all&sort=created';
   } catch (e) {
     if (e.index !== undefined && e.index !== null) drawReview({ [e.index]: { field: e.field, message: e.message } });
@@ -1023,12 +1023,13 @@ async function renderToday(_p, alive) {
       <button class="tbin" data-action="item-discard" data-id="${it.id}" aria-label="${esc(it.name)}を廃棄">${ICON.trash}</button>
     </div>`;
 
+  lastRecipes = s.recipes;
   const recipeHtml = s.recipes.map((r) => {
     const have = r.ingredients.filter((g) => g.inStock).length;
-    return `<article class="tre">
+    return `<button class="tre" data-action="recipe-open" data-id="${esc(r.id)}" aria-label="${esc(r.name)}の作り方">
       <img src="/img/${esc(r.image)}" alt="">
       <div><b>${esc(r.name)}</b><small>${r.minutes}分・材料 ${have}/${r.ingredients.length}</small></div>
-    </article>`;
+    </button>`;
   }).join('');
 
   setTimeout(() => { window.lastPct = pct; }, 0);
@@ -1041,7 +1042,7 @@ async function renderToday(_p, alive) {
         <p class="thero-msg">${msg}</p>
         ${rate !== null ? `<span class="thero-week" title="今週の使い切り率">今週 ${rate}%</span>` : ''}
       </div>
-      <img class="thero-mon" src="/img/mon-chef.png" alt="">
+      <span class="thero-mon chef-eyes"><img src="/img/mon-chef.png" alt=""><i class="eye l"></i><i class="eye r"></i></span>
     </section>
 
     ${mi.total ? `<div class="tlist">${todo.map((it, k) => mrow(it, k, false)).join('')}${done.map((it, k) => mrow(it, todo.length + k, true)).join('')}</div>`
@@ -1055,6 +1056,26 @@ async function renderToday(_p, alive) {
   void urgent;
 }
 
+let lastRecipes = [];
+actions['recipe-open'] = (el) => {
+  const r = lastRecipes.find((x) => x.id === el.dataset.id);
+  if (!r) return;
+  const urgentWord = { expired: '期限切れ', today: '今日まで', tomorrow: '明日まで', soon: 'もうすぐ' };
+  openDialog(`
+    <div class="rsheet">
+      <button class="rsheet-close" data-action="close-dialog" aria-label="閉じる">${ICON.close}</button>
+      <div class="rsheet-hero"><img src="/img/${esc(r.image)}" alt=""></div>
+      <h2>${esc(r.name)}</h2>
+      <p class="rsheet-meta"><span>⏱ ${r.minutes}分</span><span>${r.serves || 1}人分</span><span>在庫で ${r.have}/${r.ingredients.length}</span></p>
+      <h3>材料</h3>
+      <ul class="ring-list">
+        ${r.ingredients.map((g) => `<li class="${g.inStock ? 'have' : 'miss'}"><b>${esc(g.name)}</b><span>${esc(r.amounts?.[g.name] || '')}</span>${g.inStock ? `<em class="${g.urgency}">${urgentWord[g.urgency] || 'ある'}</em>` : '<em class="miss">ない</em>'}</li>`).join('')}
+        ${(r.extras || []).map((x) => `<li class="extra"><b>${esc(x.split(' ')[0])}</b><span>${esc(x.split(' ').slice(1).join(' '))}</span></li>`).join('')}
+      </ul>
+      <h3>作り方</h3>
+      <ol class="rsteps">${(r.steps || []).map((st) => `<li>${esc(st)}</li>`).join('')}</ol>
+    </div>`);
+};
 actions['item-discard'] = (el) => { el.dataset.v = 'discarded'; actions['item-finish'](el); };
 
 actions['item-finish'] = async (el) => {
@@ -1069,7 +1090,7 @@ actions['item-finish'] = async (el) => {
       await api('POST', '/api/items/actions', { ids: [id], action: 'restored' });
       route();
     } });
-    if (action === 'used') celebrate(el);
+    if (action === 'used') { celebrate(el); haptic('success'); } else haptic('warn');
     route();
   } catch (e) { toast(e.message, true); }
 };
@@ -1339,3 +1360,37 @@ window.addEventListener('hashchange', () => {
 if (location.hash.startsWith('#/capture')) setTimeout(() => { if (!engine?.recognition?.ok) getOcr().catch(() => {}); }, 1500);
 // スクロールしたらヘッダーに薄い影をつける
 addEventListener('scroll', () => document.documentElement.classList.toggle('scrolled', scrollY > 4), { passive: true });
+
+// ============ 触覚フィードバックと、押したときのモーション ============
+const hapticSwitch = (() => {
+  // iPhone（iOS 18以降の Safari）は vibrate が無いので、スイッチ型チェックボックスの切り替えで軽い振動を出す
+  const label = document.createElement('label');
+  label.setAttribute('aria-hidden', 'true');
+  label.style.cssText = 'position:fixed;left:-99px;top:0;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none';
+  label.innerHTML = '<input type="checkbox" switch tabindex="-1">';
+  document.body.appendChild(label);
+  return label;
+})();
+function haptic(kind = 'light') {
+  try {
+    if (navigator.vibrate) navigator.vibrate(kind === 'success' ? [12, 60, 18] : kind === 'warn' ? [30, 40, 30] : 8);
+    else hapticSwitch.click();
+  } catch { /* 振動できない端末 */ }
+}
+const PRESSABLE = 'button, a[href], [data-action], .srow, .rsum, .trow-main, summary';
+document.addEventListener('pointerdown', (e) => {
+  const el = e.target.closest(PRESSABLE);
+  if (!el || el.disabled || e.button > 0) return;
+  haptic('light');
+  if (reduceMotion) return;
+  // 指の位置から広がるリング
+  const ring = document.createElement('span');
+  ring.className = 'tap-ring';
+  ring.style.left = e.clientX + 'px';
+  ring.style.top = e.clientY + 'px';
+  document.body.appendChild(ring);
+  ring.addEventListener('animationend', () => ring.remove());
+  // ぷにっと縮んで戻る
+  el.animate?.([{ transform: 'scale(1)' }, { transform: 'scale(.94)', offset: .35 }, { transform: 'scale(1.015)', offset: .75 }, { transform: 'scale(1)' }],
+    { duration: 420, easing: 'cubic-bezier(.3,.7,.4,1)', composite: 'add' });
+}, { passive: true });
