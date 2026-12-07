@@ -99,6 +99,8 @@ function enter(root) {
   root.classList.remove('enter');
   void root.offsetWidth;
   root.classList.add('enter');
+  clearTimeout(enter.t);
+  enter.t = setTimeout(() => root.classList.remove('enter'), 1400); // 同じ画面の描き直しでは登場アニメを繰り返さない
   countUp(root);
 }
 
@@ -958,44 +960,57 @@ async function renderToday(_p, alive) {
   const rate = finished ? Math.round((w.used / finished) * 100) : null;
   const urgent = [...s.expired, ...s.dueToday, ...s.dueTomorrow];
 
-  const missionCards = mi.items.map((it) => {
-    const done = it.status === 'used';
-    return foodCard(it, done
-      ? { cls: 'sm done', badge: 'クリア', badgeCls: 'used', sub: '使い切り！' }
-      : { cls: 'sm', action: 'item-finish', attrs: 'data-v="used"', sub: '<span class="tap-hint">タップで完了</span>' });
+  const left = mi.total - mi.done;
+  const dueWord = (it) => it.daysLeft < 0 ? `${-it.daysLeft}日過ぎ` : it.daysLeft === 0 ? '今日まで' : it.daysLeft === 1 ? '明日まで' : `あと${it.daysLeft}日`;
+  const todo = mi.items.filter((it) => it.status !== 'used');
+  const done = mi.items.filter((it) => it.status === 'used');
+  const mrow = (it, k, isDone) => `
+    <div class="trow ${isDone ? 'done' : 'u-' + it.urgency}" style="--i:${k}">
+      <button class="trow-main" data-action="open-item" data-id="${it.id}" aria-label="${esc(it.name)}の詳細">
+        <span class="sphoto">${foodImg(it, 'food')}</span>
+        <span class="smeta"><b>${esc(it.name)}</b><small>${isDone ? '使い切り！' : dueWord(it)}</small></span>
+      </button>
+      ${isDone ? `<span class="tcheck on" aria-label="使い切り済み">${ICON.check}</span>`
+        : `<button class="tcheck" data-action="item-finish" data-v="used" data-keep="1" data-id="${it.id}" aria-label="${esc(it.name)}を使い切った">${ICON.check}</button>`}
+    </div>`;
+  const xrow = (it, k) => `
+    <div class="trow u-expired" style="--i:${k}">
+      <button class="trow-main" data-action="open-item" data-id="${it.id}" aria-label="${esc(it.name)}の詳細">
+        <span class="sphoto">${foodImg(it, 'food')}</span>
+        <span class="smeta"><b>${esc(it.name)}</b><small>${dueWord(it)}</small></span>
+      </button>
+      <button class="tbin" data-action="item-discard" data-id="${it.id}" aria-label="${esc(it.name)}を廃棄">${ICON.trash}</button>
+    </div>`;
+
+  const recipeHtml = s.recipes.map((r) => {
+    const have = r.ingredients.filter((g) => g.inStock).length;
+    return `<article class="tre">
+      <img src="/img/${esc(r.image)}" alt="">
+      <div><b>${esc(r.name)}</b><small>${r.minutes}分・材料 ${have}/${r.ingredients.length}</small></div>
+    </article>`;
   }).join('');
 
-  const recipeHtml = s.recipes.map((r) => `
-    <article class="recipe card">
-      <span class="recipe-photo"><img src="/img/${esc(r.image)}" alt=""><span class="time">${r.minutes}分</span></span>
-      <h3>${esc(r.name)}</h3>
-      <div class="ing">${r.ingredients.map((g) => `<span class="${g.inStock ? 'have' : 'missing'} ${['expired', 'today', 'tomorrow'].includes(g.urgency) ? 'urgent' : ''}">${esc(g.name)}${g.inStock ? '' : '<span class="sr-only">（在庫なし）</span>'}</span>`).join('')}</div>
-    </article>`).join('');
-
+  setTimeout(() => { window.lastPct = pct; }, 0);
+  const msg = !mi.total ? '今日はお休み' : left === 0 ? 'ぜんぶクリア！' : `あと<b>${left}</b>品`;
   $main.innerHTML = `
-    <div class="today-top">
-      <h1 class="page-title">今日使うべき</h1>
-      <img class="chef" src="/img/mon-chef.png" alt="">
-    </div>
-
-    <section class="mission card" aria-labelledby="h-mission">
-      <div class="mission-head">
-        <div class="ring" style="--p:${pct}" role="img" aria-label="ミッション達成 ${mi.done}/${mi.total}"><span>${mi.done}<small>/${mi.total}</small></span></div>
-        <div><h2 id="h-mission">使い切りミッション</h2><p>今日・明日が期限の食材</p></div>
-        ${rate !== null ? `<div class="week" title="今週の使い切り率（使い切り÷(使い切り＋廃棄)）"><b>${rate}%</b><small>今週</small></div>` : ''}
+    <section class="thero ${mi.total && left === 0 ? 'clear' : ''}" aria-labelledby="h-mission">
+      <div class="ring big" style="--p:${pct};--from:${window.lastPct ?? 0}" role="img" aria-label="ミッション達成 ${mi.done}/${mi.total}"><span>${mi.done}<small>/${mi.total}</small></span></div>
+      <div class="thero-txt">
+        <h1 id="h-mission">今日のミッション</h1>
+        <p class="thero-msg">${msg}</p>
+        ${rate !== null ? `<span class="thero-week" title="今週の使い切り率">今週 ${rate}%</span>` : ''}
       </div>
-      ${mi.total ? `<div class="rail rail-sm">${missionCards}</div>` : '<div class="empty-inline"><img src="/img/mon-green.png" alt=""><p>今日のミッションはお休み</p></div>'}
+      <img class="thero-mon" src="/img/mon-chef.png" alt="">
     </section>
 
-    ${s.expired.length ? `<section class="block" aria-labelledby="h-exp">
-      <div class="block-head"><h2 id="h-exp" class="warn-title">期限切れ ${s.expired.length}</h2><a class="more" href="#/stock?storage=all&due=expired">一覧${ICON.chev}</a></div>
-      <div class="rail rail-sm">${s.expired.map((it) => foodCard(it, { cls: 'sm', action: 'item-discard', sub: '<span class="tap-hint">タップで廃棄</span>' })).join('')}</div>
-    </section>` : ''}
+    ${mi.total ? `<div class="tlist">${todo.map((it, k) => mrow(it, k, false)).join('')}${done.map((it, k) => mrow(it, todo.length + k, true)).join('')}</div>`
+      : `<div class="tempty"><img src="/img/mon-green.png" alt=""><p>今日・明日が期限の食材はありません</p></div>`}
 
-    <section class="block" aria-labelledby="h-recipe">
-      <div class="block-head"><h2 id="h-recipe">おすすめレシピ</h2><span class="tag" title="アプリに入っている固定レシピを、在庫と照らし合わせて並べています">固定レシピ</span></div>
-      <div class="rail">${recipeHtml}</div>
-    </section>`;
+    ${s.expired.length ? `<h2 class="sgroup tgroup">期限切れ<span>${s.expired.length}</span><a href="#/stock?storage=all&due=expired">一覧${ICON.chev}</a></h2>
+      <div class="tlist">${s.expired.slice(0, 3).map(xrow).join('')}</div>` : ''}
+
+    ${s.recipes.length ? `<h2 class="sgroup tgroup">作れそうなレシピ</h2>
+      <div class="trecipes">${recipeHtml}</div>` : ''}`;
   void urgent;
 }
 
@@ -1007,7 +1022,8 @@ actions['item-finish'] = async (el) => {
   if (action === 'discarded' && !(await confirmBox('廃棄しますか？', '「記録」から戻せます', '廃棄する', true))) return;
   try {
     const [it] = await api('POST', '/api/items/actions', { ids: [id], action });
-    await vanish(el);
+    if (el.dataset.keep) { el.classList.add('on'); el.closest('.trow')?.classList.add('done'); await new Promise((r) => setTimeout(r, 450)); }
+    else await vanish(el);
     toast(action === 'used' ? `${it.name} 使い切り！` : `${it.name} を廃棄`, false, { label: '元に戻す', run: async () => {
       await api('POST', '/api/items/actions', { ids: [id], action: 'restored' });
       route();
