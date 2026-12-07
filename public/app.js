@@ -267,30 +267,40 @@ async function renderHome(_p, alive) {
   const c = s.counts;
   const picks = [...s.expired, ...s.dueToday, ...s.dueTomorrow, ...s.soon].slice(0, 8);
 
+  const hour = new Date().getHours();
+  const hello = hour < 5 ? 'こんばんは' : hour < 11 ? 'おはよう' : hour < 18 ? 'こんにちは' : 'こんばんは';
+  const urgentN = c.useToday;
+  const mood = urgentN || s.expired.length ? 'mon-chef.png' : 'mon-earth.png';
+  const line = !c.total ? '冷蔵庫はからっぽ' : urgentN ? '' : '急ぐ食材はないよ';
+
   $main.innerHTML = `
     <h1 class="sr-only">ホーム</h1>
-    <section class="stats card" aria-label="食材の状況">
-      <a class="stat" href="#/today"><img src="/img/mon-red.png" alt=""><span><b class="num" data-count="${c.useToday}" style="color:var(--red)">0</b><small>今日使う</small></span></a>
-      <a class="stat" href="#/stock?due=soon"><img src="/img/mon-yellow.png" alt=""><span><b class="num" data-count="${c.caution}" style="color:var(--orange)">0</b><small>もうすぐ</small></span></a>
-      <a class="stat" href="#/stock?storage=all"><img src="/img/mon-purple.png" alt=""><span><b class="num" data-count="${c.total}" style="color:var(--purple)">0</b><small>在庫</small></span></a>
-    </section>
+    <a class="hhero ${urgentN ? 'warm' : 'calm'}" href="#/today">
+      <div class="hhero-txt">
+        <p class="hhero-hi">${hello}！</p>
+        <p class="hhero-msg">${line || `今日使うのは<br><b data-count="${urgentN}">0</b>品`}</p>
+        <span class="hhero-go">${urgentN ? 'ミッションへ' : '今日の画面'}${ICON.chev}</span>
+      </div>
+      <img class="hhero-mon" src="/img/${mood}" alt="">
+    </a>
 
-    <div class="big-actions">
-      <a class="big-btn teal" href="#/capture"><img src="/img/mon-camera.png" alt=""><strong>登録する</strong></a>
-      <a class="big-btn purple" href="#/stock"><img src="/img/food-generic.png" alt=""><strong>在庫を見る</strong></a>
+    <div class="hstats">
+      <a href="#/stock?due=soon" class="hs soon"><b data-count="${c.caution}">0</b><small>もうすぐ</small></a>
+      <a href="#/stock?storage=all&due=expired" class="hs exp"><b data-count="${s.expired.length}">0</b><small>期限切れ</small></a>
+      <a href="#/stock?storage=all" class="hs all"><b data-count="${c.total}">0</b><small>在庫</small></a>
     </div>
 
-    <section class="block" aria-labelledby="h-pick">
-      <div class="block-head"><h2 id="h-pick">早めに使いたい</h2>${picks.length ? `<a class="more" href="#/today">今日の画面${ICON.chev}</a>` : ''}</div>
-      ${picks.length
-        ? `<div class="rail">${picks.map((it) => foodCard(it)).join('')}</div>`
-        : `<div class="empty-inline"><img src="/img/mon-green.png" alt=""><p>${c.total ? '急ぐ食材はありません' : 'まだ食材がありません'}</p>${c.total ? '' : '<a class="btn btn-primary btn-sm" href="#/capture">登録する</a>'}</div>`}
-    </section>
+    <div class="hacts">
+      <a class="cap-main" href="#/capture">${ICON.camera}撮って登録</a>
+      <button class="round-btn" data-action="manual-add" aria-label="手入力">${ICON.pencil}<span>手入力</span></button>
+    </div>
 
-    ${s.recent.length ? `<section class="block" aria-labelledby="h-recent">
-      <div class="block-head"><h2 id="h-recent">最近の登録</h2><a class="more" href="#/stock?storage=all&sort=created">すべて${ICON.chev}</a></div>
-      <div class="rail rail-sm">${s.recent.map((it) => foodCard(it, { cls: 'sm', badge: STORAGE_LABEL[it.storage], badgeCls: 'store', sub: fmtTime(it.createdAt).replace('今日 ', '') })).join('')}</div>
-    </section>` : ''}`;
+    ${picks.length ? `<h2 class="sgroup tgroup">早めに使いたい<a href="#/stock?storage=all">在庫${ICON.chev}</a></h2>
+      <div class="rail hrail">${picks.map((it) => foodCard(it)).join('')}</div>` : ''}
+
+    ${s.recent.length ? `<h2 class="sgroup tgroup">最近の登録<a href="#/stock?storage=all&sort=created">すべて${ICON.chev}</a></h2>
+      <div class="rail rail-sm hrail">${s.recent.map((it) => foodCard(it, { cls: 'sm', badge: STORAGE_LABEL[it.storage], badgeCls: 'store', sub: fmtTime(it.createdAt).replace('今日 ', '') })).join('')}</div>` : ''}
+    <div style="height:90px"></div>`;
 }
 
 // ============ 一括撮影（画像の選択と認識） ============
