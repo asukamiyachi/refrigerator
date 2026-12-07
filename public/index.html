@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>もんすたーれいぞうこ</title>
+  <meta name="theme-color" content="#2a9d7f">
+  <link rel="icon" href="/img/logo.png">
+  <link rel="stylesheet" href="/fonts/fonts.css">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <a class="skip" href="#main">本文へ移動</a>
+  <div class="app">
+    <header class="site-header">
+      <a href="#/home" class="brand" aria-label="もんすたーれいぞうこ ホーム">
+        <img src="/img/logo.png" alt="" class="brand-logo" width="72" height="72">
+        <span class="brand-text">
+          <span class="brand-title">もんすたーれいぞうこ</span>
+          <span class="brand-sub">食材の在庫・期限を、モンスターといっしょに管理！</span>
+        </span>
+      </a>
+      <img src="/img/mon-green.png" alt="" class="header-monster" width="170" height="106">
+    </header>
+
+    <nav class="tabbar" aria-label="メインメニュー">
+      <a href="#/home" data-nav="home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10v9.5h4.5v-5.5h4v5.5h4.5V10"/></svg><span>ホーム</span></a>
+      <a href="#/capture" data-nav="capture"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8.5h3l1.8-2.5h6.4L17 8.5h3v11H4z"/><circle cx="12" cy="13.5" r="3.4"/></svg><span>撮影</span></a>
+      <a href="#/stock" data-nav="stock"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5.5" y="3" width="13" height="18" rx="2.5"/><path d="M5.5 10h13M9 6v2M9 13v3"/></svg><span>在庫</span></a>
+      <a href="#/today" data-nav="today"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5.5" width="16" height="15" rx="2.5"/><path d="M4 10h16M8.5 3.5v4M15.5 3.5v4"/><path d="m9 15 2 2 4-4"/></svg><span>今日</span></a>
+      <a href="#/settings" data-nav="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M5.5 18.5l1.7-1.7M16.8 7.2l1.7-1.7"/></svg><span>設定</span></a>
+    </nav>
+
+    <main id="main" tabindex="-1">
+      <div class="loading-page" role="status"><img src="/img/mon-green.png" alt="" width="120"><p>読み込み中…</p></div>
+    </main>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <dialog id="dialog" class="sheet"></dialog>
+
+  <script src="/app.js"></script>
+</body>
+</html>
