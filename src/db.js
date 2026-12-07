@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const dates = require('./dates');
 const { imageFor } = require('./foods');
+const { createProducts } = require('./products');
 
 const STORAGES = ['fridge', 'freezer', 'pantry'];
 const EXPIRY_TYPES = ['consume', 'best']; // 消費期限 / 賞味期限
@@ -157,6 +158,7 @@ function toItem(row, today = dates.today(), soonDays = DEFAULT_SETTINGS.soonDays
 // ---------- 操作 ----------
 
 function createRepo(db) {
+  const products = createProducts(db);
   const getSettings = () => {
     const s = { ...DEFAULT_SETTINGS };
     for (const r of db.prepare('SELECT key, value FROM settings').all()) {
@@ -178,7 +180,7 @@ function createRepo(db) {
   const mapRows = (rows) => {
     const t = dates.today();
     const { soonDays } = getSettings();
-    return rows.map((r) => toItem(r, t, soonDays));
+    return rows.map((r) => ({ ...toItem(r, t, soonDays), productImage: products.imageFor(r.barcode) }));
   };
 
   const getRow = (id) => {
@@ -205,6 +207,7 @@ function createRepo(db) {
       )
       .run(data.name, data.quantity, data.storage, data.location, data.expiryType, data.expiryDate, data.barcode, data.note, data.photo, now, now);
     rememberBarcode(data.barcode, data.name);
+    if (data.barcode) products.lookup(data.barcode).catch(() => {}); // 商品画像を裏で取得しておく
     return Number(r.lastInsertRowid);
   };
 
@@ -220,6 +223,8 @@ function createRepo(db) {
       throw e;
     }
   };
+
+  const await_lookup = (code) => products.lookup(code).catch(() => {});
 
   const createItem = (input) => getItem(insert(validateItem(input)));
 
@@ -252,6 +257,7 @@ function createRepo(db) {
     db.prepare(`UPDATE items SET ${sets}, updated_at = ? WHERE id = ?`).run(...keys.map((k) => v[k]), dates.nowString(), row.id);
     const after = getRow(id);
     rememberBarcode(after.barcode, after.name);
+    if (v.barcode) await_lookup(v.barcode);
     return getItem(id);
   };
 
@@ -400,7 +406,7 @@ function createRepo(db) {
   const photoInUse = (file) => !!db.prepare('SELECT 1 FROM items WHERE photo = ? LIMIT 1').get(file);
 
   return {
-    getSettings, updateSettings, getItem, createItem, createItems, updateItem,
+    products, getSettings, updateSettings, getItem, createItem, createItems, updateItem,
     finishItems, moveItems, deleteItem, listItems, summary, history, barcodeName, photoInUse,
   };
 }

@@ -1,6 +1,7 @@
 // 自動テスト（npm test）
 // 毎回 OS の一時フォルダに新しいデータベースを作るので、本番の data/app.db には触れません。
-process.env.APP_TODAY = '2026-12-07'; // 「今日」を固定して結果を安定させる
+process.env.APP_TODAY = '2026-12-07';
+process.env.DISABLE_PRODUCT_LOOKUP = '1'; // テストではネットに問い合わせない（下のテストで個別に差し替え） // 「今日」を固定して結果を安定させる
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -236,4 +237,42 @@ test('実画像の認識（macOS Vision）', { skip: process.platform !== 'darwi
     assert.equal(byName['鶏むね肉'].expiryType, 'consume');
     assert.deepEqual(r.body.raw.barcodes.sort(), ['4902720152341', '4974502800122']);
   } finally { t.close(); }
+});
+
+test('バーコードから商品画像を調べる（通信部分は差し替え）', async () => {
+  const t = await setup();
+  const realFetch = global.fetch;
+  let calls = 0;
+  global.fetch = async (url, opt) => {
+    if (!String(url).startsWith('https://world.openfoodfacts.org/')) return realFetch(url, opt);
+    calls++;
+    const code = String(url).match(/product\/(\d+)/)[1];
+    const body = code === '4901234567894'
+      ? { status: 1, product: { product_name: 'テストソース', image_front_small_url: 'https://images.openfoodfacts.org/x.jpg' } }
+      : code === '4900000000003'
+        ? { status: 1, product: { product_name: '怪しい', image_front_small_url: 'https://evil.example/x.jpg' } }
+        : { status: 0 };
+    return new Response(JSON.stringify(body), { status: 200 });
+  };
+  delete process.env.DISABLE_PRODUCT_LOOKUP;
+  try {
+    const p = (await t.call('GET', '/api/products/4901234567894')).body;
+    assert.deepEqual([p.found, p.name, p.imageUrl], [true, 'テストソース', 'https://images.openfoodfacts.org/x.jpg']);
+    await t.call('GET', '/api/products/4901234567894');
+    assert.equal(calls, 1); // 2回目はキャッシュ
+    const evil = (await t.call('GET', '/api/products/4900000000003')).body;
+    assert.equal(evil.imageUrl, ''); // 想定外のホストの画像は使わない
+    assert.equal((await t.call('GET', '/api/products/4900000000010')).body.found, false);
+    assert.equal((await t.call('GET', '/api/products/abc')).status, 404);
+    const it = (await t.call('POST', '/api/items', { ...milk, barcode: '4901234567894' })).body;
+    assert.equal(it.productImage, 'https://images.openfoodfacts.org/x.jpg');
+    global.fetch = async (url, opt) => { if (String(url).includes('openfoodfacts')) throw new Error('offline'); return realFetch(url, opt); };
+    const off = (await t.call('GET', '/api/products/4911111111110')).body;
+    assert.equal(off.found, false);
+    assert.match(off.error, /取得できません/);
+  } finally {
+    global.fetch = realFetch;
+    process.env.DISABLE_PRODUCT_LOOKUP = '1';
+    t.close();
+  }
 });

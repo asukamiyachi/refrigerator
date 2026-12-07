@@ -123,8 +123,13 @@ const ICON = {
   warn: '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" style="flex:none;margin-top:2px"><path d="M12 3 2 21h20z" fill="#e5534b"/><path d="M12 10v5M12 17.5v.5" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/></svg>',
 };
 
+/** 食材の画像：バーコードから商品画像が見つかっていればそれを、無ければアプリ内のイラストを表示 */
 function foodImg(item, cls = 'food-img', size = '') {
-  return `<img src="/img/${esc(item.image || 'food-generic.png')}" alt="" class="${cls}" loading="lazy" ${size}>`;
+  const local = `/img/${esc(item.image || 'food-generic.png')}`;
+  if (item.productImage) {
+    return `<img src="${esc(item.productImage)}" alt="" class="${cls} product-img" loading="lazy" referrerpolicy="no-referrer" ${size} onerror="this.onerror=null;this.classList.remove('product-img');this.src='${local}'">`;
+  }
+  return `<img src="${local}" alt="" class="${cls}" loading="lazy" ${size}>`;
 }
 
 function renderError(e, retry = true) {
@@ -414,7 +419,7 @@ function buildReview() {
         key: `${p.id}-${ci}`, source: 'photo', photo: p.id, photoUrl: p.url, photoIndex: pi,
         name: c.name, barcode: c.barcode, expiryType: c.expiryType, expiryDate: c.expiryDate, storage: c.storage,
         quantity: '', location: '', status: c.status, warnings: c.warnings, nameSource: c.nameSource,
-        nameEvidence: c.nameEvidence, dateEvidence: c.dateEvidence, dateSource: c.dateSource,
+        nameEvidence: c.nameEvidence, dateEvidence: c.dateEvidence, dateSource: c.dateSource, productImage: c.productImage || '',
       });
     });
   });
@@ -468,7 +473,7 @@ function drawReview(errors = {}) {
     ].filter(Boolean).join(' ／ ');
     return `
     <article class="card cand ${r.status === 'check' && r.source !== 'manual' ? 'check' : ''} ${err ? 'has-error' : ''}" aria-label="${i + 1}件目 ${esc(r.name || '名前未入力')}">
-      ${img ? `<img class="cand-img" src="/img/${esc(img)}" alt="">` : r.photoUrl ? `<img class="cand-img photo" src="${esc(r.photoUrl)}" alt="元の写真">` : '<img class="cand-img" src="/img/food-generic.png" alt="">'}
+      ${r.productImage ? `<img class="cand-img product-img" src="${esc(r.productImage)}" alt="商品画像" referrerpolicy="no-referrer">` : img ? `<img class="cand-img" src="/img/${esc(img)}" alt="">` : r.photoUrl ? `<img class="cand-img photo" src="${esc(r.photoUrl)}" alt="元の写真">` : '<img class="cand-img" src="/img/food-generic.png" alt="">'}
       <div>
         <div class="cand-top">${chip}${r.barcode ? `<span class="evidence" style="margin:0">${ICON.barcode} バーコード：${esc(r.barcode)}</span>` : ''}</div>
         <div class="field-grid">
@@ -877,6 +882,7 @@ async function renderSettings(_p, alive) {
     </section>
     <section class="card settings-card">
       <h2>データの保存場所</h2>
+      <p>バーコードを登録すると、ネットの商品データベース <a href="https://world.openfoodfacts.org" target="_blank" rel="noopener">Open Food Facts</a>（CC BY-SA）で商品名と画像を調べます。送るのはバーコードの数字だけです。日本の商品は登録されていないことも多く、その場合はアプリ内のイラストを表示します。</p>
       <p>食材・履歴はアプリフォルダの <code>data/app.db</code>（SQLite）に、選んだ写真は <code>data/uploads/</code> に保存されます。バックアップしたいときは <code>data</code> フォルダごとコピーしてください。</p>
     </section>`;
   document.getElementById('settings-form').addEventListener('submit', async (e) => {
@@ -933,7 +939,10 @@ function itemForm(it, isNew) {
           ${['fridge', 'freezer', 'pantry'].map((s) => `<option value="${s}" ${it.storage === s ? 'selected' : ''}>${STORAGE_LABEL[s]}</option>`).join('')}</select></label>
         <label class="field"><span>場所の詳細（任意）</span><input class="input" name="location" maxlength="30" value="${esc(it.location)}" placeholder="例：野菜室"></label>
         <label class="field"><span>数量（任意）</span><input class="input" name="quantity" maxlength="30" value="${esc(it.quantity)}" placeholder="例：1パック"></label>
-        <label class="field"><span>バーコード（任意）</span><input class="input" name="barcode" maxlength="20" inputmode="numeric" value="${esc(it.barcode)}"></label>
+        <div class="field"><label for="f-barcode"><span>バーコード（任意）</span></label>
+          <div style="display:flex;gap:6px"><input class="input" id="f-barcode" name="barcode" maxlength="20" inputmode="numeric" value="${esc(it.barcode)}" placeholder="例：4901234567894">
+          <button type="button" class="btn btn-sm btn-outline" data-lookup style="flex:none">商品を調べる</button></div></div>
+        <div class="field wide" id="product-result" aria-live="polite"></div>
         <label class="field wide"><span>メモ（任意）</span><input class="input" name="note" maxlength="200" value="${esc(it.note)}"></label>
       </div>
       <p class="form-error" id="form-err" role="alert"></p>
@@ -942,6 +951,24 @@ function itemForm(it, isNew) {
 
 function bindItemForm() {
   const f = document.getElementById('item-form');
+  const out = document.getElementById('product-result');
+  f.querySelector('[data-lookup]').addEventListener('click', async (ev) => {
+    const code = f.barcode.value.trim();
+    if (!/^\d{8,14}$/.test(code)) { out.innerHTML = '<p class="form-error">8〜14桁の数字のバーコードを入力してください</p>'; return; }
+    ev.target.disabled = true;
+    out.innerHTML = '<p class="fixed-note">ネットの商品データベースで調べています…</p>';
+    try {
+      const p = await api('GET', `/api/products/${code}`);
+      if (p.error) out.innerHTML = `<p class="form-error">${esc(p.error)}</p>`;
+      else if (!p.found) out.innerHTML = '<p class="fixed-note">商品データベースに登録がありませんでした（アプリ内のイラストを表示します）。</p>';
+      else {
+        out.innerHTML = `<div class="product-found">${p.imageUrl ? `<img src="${esc(p.imageUrl)}" alt="商品画像" referrerpolicy="no-referrer">` : ''}<div><b>${esc(p.name || '（商品名の登録なし）')}</b><p class="fixed-note">出典：Open Food Facts（CC BY-SA）。保存すると一覧にこの画像が表示されます。</p>
+          ${p.name ? '<button type="button" class="btn btn-sm btn-soft" data-use-name>この名前を使う</button>' : ''}</div></div>`;
+        out.querySelector('[data-use-name]')?.addEventListener('click', () => { f.name.value = p.name; f.name.focus(); });
+      }
+    } catch (e) { out.innerHTML = `<p class="form-error">${esc(e.message)}</p>`; }
+    ev.target.disabled = false;
+  });
   f.querySelectorAll('[data-quick]').forEach((b) => b.addEventListener('click', () => { f.expiryDate.value = addDays(TODAY, Number(b.dataset.quick)); }));
   return f;
 }

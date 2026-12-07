@@ -101,6 +101,7 @@ function createApp({ dbPath, dataDir }) {
     ['GET', /^\/api\/items\/(\d+)$/, (_r, m) => repo.getItem(m[1])],
     ['PATCH', /^\/api\/items\/(\d+)$/, async (req, m) => repo.updateItem(m[1], await readJson(req))],
     ['DELETE', /^\/api\/items\/(\d+)$/, (_r, m) => repo.deleteItem(m[1])],
+    ['GET', /^\/api\/products\/(\d{8,14})$/, (_r, m) => repo.products.lookup(m[1])],
     ['GET', /^\/api\/history$/, (_r, _m, url) => repo.history(url.searchParams.get('limit'))],
     ['GET', /^\/api\/settings$/, () => repo.getSettings()],
     ['PUT', /^\/api\/settings$/, async (req) => repo.updateSettings(await readJson(req))],
@@ -126,7 +127,23 @@ function createApp({ dbPath, dataDir }) {
       return { id: m[1], deleted: true };
     }],
     ['POST', /^\/api\/uploads\/([a-z0-9-]+\.jpg)\/recognize$/, async (_r, m) =>
-      recognizeImage(uploadPath(m[1]), (code) => repo.barcodeName(code), dates.today())],
+    {
+      const r = await recognizeImage(uploadPath(m[1]), (code) => repo.barcodeName(code), dates.today());
+      // バーコードがあれば、ネットの商品データベースで名前と画像を調べる
+      await Promise.all(r.candidates.filter((c) => c.barcode).map(async (c) => {
+        const p = await repo.products.lookup(c.barcode);
+        if (p.found) {
+          c.productImage = p.imageUrl;
+          if (!c.name && p.name) {
+            c.name = p.name;
+            c.nameSource = 'product';
+            c.nameEvidence = `Open Food Facts の商品名（${c.barcode}）`;
+            c.warnings = c.warnings.filter((w) => !w.startsWith('バーコードは読めました')).concat('商品名はネットの商品データベースから取得しました。必要なら短く直してください');
+          }
+        }
+      }));
+      return r;
+    }],
   ];
 
   const serveStatic = (res, file, base) => {
