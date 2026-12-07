@@ -1327,3 +1327,5 @@ window.addEventListener('hashchange', () => {
   if (location.hash.startsWith('#/capture') && !engine?.recognition?.ok) (window.requestIdleCallback || setTimeout)(() => getOcr().catch(() => {}));
 });
 if (location.hash.startsWith('#/capture')) setTimeout(() => { if (!engine?.recognition?.ok) getOcr().catch(() => {}); }, 1500);
+// スクロールしたらヘッダーに薄い影をつける
+addEventListener('scroll', () => document.documentElement.classList.toggle('scrolled', scrollY > 4), { passive: true });

@@ -1099,3 +1099,7 @@ main.enter .rcard { animation: rise .4s cubic-bezier(.2,.9,.3,1) both; animation
 .rv-bar .cap-main.wait::after { animation: none; }
 @media (min-width: 900px) { .rv-bar { left: auto; right: 32px; width: 360px; bottom: 24px; } }
 .review-footer { display: none; }
+
+/* ===== ヘッダーを上に固定 ===== */
+.site-header { position: sticky; top: 0; z-index: 40; background-color: var(--bg); padding-top: calc(10px + env(safe-area-inset-top)); transition: box-shadow .25s; }
+html.scrolled .site-header { box-shadow: 0 6px 16px rgba(120,90,50,.10); }
