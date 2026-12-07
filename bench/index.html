@@ -21,6 +21,7 @@
 <p>
   <button id="run-new">new で評価用データを読む</button>
   <button id="run-legacy">legacy で評価用データを読む</button>
+  <button id="run-paddle">PaddleOCR で評価用データを読む</button>
   <button id="run-new-dev">new で開発用データを読む</button>
 </p>
 <pre id="log"></pre>
@@ -32,6 +33,8 @@
   window.Legacy = {};
 </script>
 <script src="legacy/scan-legacy-wrap.js"></script>
+<script src="paddle/ort/ort.wasm.min.js"></script>
+<script src="paddle/paddle.js"></script>
 <script src="bench.js"></script>
 </body>
 </html>

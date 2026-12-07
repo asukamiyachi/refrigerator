@@ -5,3 +5,8 @@ node_modules/
 .vercel
 # 評価用の合成画像（bench/gen.js で作り直せる。正解データ truth.json だけ残す）
 bench/data/**/*.jpg
+# PaddleOCR 比較用のモデル（bench/paddle/fetch.sh で取得）
+bench/paddle/*.onnx
+bench/paddle/*.yml
+bench/paddle/dict.json
+bench/paddle/ort/

@@ -17,6 +17,9 @@ const RUNS = [
   { label: 'Before（改修前の読み取り＋改修前の対応付け）', engine: 'legacy', match: legacy },
   { label: 'After（改修後の読み取り＋改修後の対応付け）', engine: 'new', match: current },
   { label: '参考：改修前の読み取り＋改修後の対応付け', engine: 'legacy', match: current },
+  // 文字読み取りだけ PaddleOCR（PP-OCRv5 mobile）に差し替えたもの。バーコードは After と同じ結果を使う
+  { label: '比較：PaddleOCR（det 長辺960）＋改修後の対応付け', engine: 'paddle960', match: current, optional: true },
+  { label: '比較：PaddleOCR（det 長辺1600）＋改修後の対応付け', engine: 'paddle1600', match: current, optional: true },
 ];
 
 const pct = (a, b) => (b ? `${((a / b) * 100).toFixed(1)}%` : '—');
@@ -124,7 +127,8 @@ function report() {
   const out = {};
   for (const run of RUNS) {
     const file = path.join(DIR, 'results', `${run.engine}-${set}.json`);
-    if (!fs.existsSync(file)) { lines.push(`## ${run.label}`, '', `結果ファイルがありません: ${path.relative(process.cwd(), file)}`, ''); continue; }
+    if (!fs.existsSync(file)) {
+      if (run.optional) continue; lines.push(`## ${run.label}`, '', `結果ファイルがありません: ${path.relative(process.cwd(), file)}`, ''); continue; }
     const { meta, results } = JSON.parse(fs.readFileSync(file, 'utf8'));
     const m = score(run, results);
     out[run.label] = m;
@@ -144,6 +148,9 @@ function report() {
     lines.push(`| 自動確定の件数 | ${m.auto}件 |`);
     lines.push(`| 誤った自動確定（無根拠な自動確定） | ${m.autoWrong}件（うち正解より長い期限 ${m.autoLonger}件、読めない画像での自動確定 ${m.unreadableAuto}件） |`);
     lines.push(`| 処理時間 P50 / P95（ウォーム、1枚） | ${q(m.times, 0.5)}ms / ${q(m.times, 0.95)}ms |`);
+    const ocr = results.map((r) => r.timings.ocr + (r.timings.refine || 0) + (r.timings.region || 0)).filter((x) => x >= 0);
+    lines.push(`| 文字読み取りだけの時間 P50 / P95 | ${q(ocr, 0.5)}ms / ${q(ocr, 0.95)}ms |`);
+    if (meta.loadMs != null) lines.push(`| モデル読み込み（初回） | ${meta.loadMs}ms（スレッド${meta.threads}） |`);
     lines.push('');
     lines.push('| 条件 | バーコード | 期限一致 | 対応付け | 誤った自動確定 | P50時間 |', '| --- | --- | --- | --- | --- | --- |');
     for (const [k, s] of Object.entries(m.perScenario)) {

@@ -1,5 +1,5 @@
 // ベンチマークの実行（ブラウザ側）。画像の生成・読み取り・結果の保存だけを行い、採点は Node 側（bench/run.js）で行う
-/* global Gen, Recognizer, Legacy */
+/* global Gen, Recognizer, Legacy, Paddle */
 const $log = document.getElementById('log');
 const log = (s) => { $log.textContent += s + '\n'; $log.scrollTop = 1e9; };
 const save = (path, body) => fetch(`/bench/api/save?path=${encodeURIComponent(path)}`, { method: 'POST', body }).then((r) => r.json());
@@ -53,9 +53,35 @@ async function run(engine, set) {
   return out.length;
 }
 
+// PaddleOCR との比較：バーコードは改修後（new）の結果をそのまま使い、文字読み取りだけを差し替える
+async function runPaddle(set, detSide = 960) {
+  const engine = `paddle${detSide}`;
+  const truth = await fetch(`data/${set}/truth.json`).then((r) => r.json());
+  const base = await fetch(`results/new-${set}.json`).then((r) => r.json());
+  log(`${engine}: モデル読み込み中…`);
+  const loadMs = await Paddle.load();
+  log(`${engine}: 読み込み ${loadMs}ms`);
+  await Paddle.readTexts(await fetch(`data/${set}/${truth[0].file}.jpg`).then((r) => r.blob()), { detSide });
+  const out = [];
+  for (const t of truth) {
+    const blob = await fetch(`data/${set}/${t.file}.jpg`).then((r) => r.blob());
+    const nb = base.results.find((x) => x.file === t.file);
+    const r = await Paddle.readTexts(blob, { detSide });
+    // 合計時間は「バーコード（new の実測）＋ PaddleOCR」。new は両者を並行して進めるので、こちらは不利め（直列）の見積もり
+    const timings = { ...r.timings, barcode: nb.timings.barcode, total: nb.timings.barcode + r.timings.ocr };
+    out.push({ file: t.file, barcodes: nb.barcodes, texts: r.texts, timings });
+    log(`${engine} ${t.file}: 文字${r.texts.length}行 det${r.timings.det}ms rec${r.timings.rec}ms`);
+  }
+  const meta = { engine, set, detSide, loadMs, threads: ort.env.wasm.numThreads, ua: navigator.userAgent, cores: navigator.hardwareConcurrency, at: new Date().toISOString() };
+  await save(`results/${engine}-${set}.json`, JSON.stringify({ meta, results: out }));
+  log(`保存 results/${engine}-${set}.json`);
+  return out.length;
+}
+
+document.getElementById('run-paddle').onclick = () => runPaddle('eval');
 document.getElementById('gen-dev').onclick = () => generate('dev');
 document.getElementById('gen-eval').onclick = () => generate('eval');
 document.getElementById('run-new').onclick = () => run('new', 'eval');
 document.getElementById('run-legacy').onclick = () => run('legacy', 'eval');
 document.getElementById('run-new-dev').onclick = () => run('new', 'dev');
-window.Bench = { generate, run };
+window.Bench = { generate, run, runPaddle };
