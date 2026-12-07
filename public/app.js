@@ -1240,3 +1240,13 @@ api('GET', '/api/status').then((st) => {
 }).catch(() => {});
 
 route();
+
+// 画面の部品を端末に保存して、次から速く開く（Service Worker）
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
+}
+// 撮影画面を開いたら、文字読み取りの準備を裏で始めておく（初回の待ち時間を減らす）
+window.addEventListener('hashchange', () => {
+  if (location.hash.startsWith('#/capture') && !engine?.recognition?.ok) (window.requestIdleCallback || setTimeout)(() => getOcr().catch(() => {}));
+});
+if (location.hash.startsWith('#/capture')) setTimeout(() => { if (!engine?.recognition?.ok) getOcr().catch(() => {}); }, 1500);
