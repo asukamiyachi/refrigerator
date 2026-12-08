@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>バーコード複数読み取りベンチ</title>
+<style>body{font-family:sans-serif;margin:16px}pre{white-space:pre-wrap}canvas{max-width:100%;border:1px solid #ccc}</style>
+</head>
+<body>
+<h1>バーコード複数読み取りベンチ（合成画像・1枚に約20個）</h1>
+<p>1枚に多数の商品が写った写真を合成し、何個読めたか（読み取り率）・誤読・時間を測る。合成なので実写の精度とは別物。改修前後の比較用。</p>
+<button id="run">実行</button>
+<pre id="out"></pre>
+<canvas id="preview"></canvas>
+<script src="/bench/barcodes.js"></script>
+</body>
+</html>
