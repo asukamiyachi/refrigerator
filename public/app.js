@@ -29,7 +29,7 @@ function saveApiCache() {
     } catch { /* 容量不足などは無視 */ }
   }, 300);
 }
-async function api(method, url, body, isRaw = false) {
+async function api(method, url, body, isRaw = false, headers = {}) {
   if (method === 'GET' && apiCache.has(url) && !api.fresh) {
     const hit = apiCache.get(url);
     if (!hit.pending) {
@@ -44,13 +44,13 @@ async function api(method, url, body, isRaw = false) {
     return hit.data;
   }
   if (method !== 'GET') { apiCache.clear(); saveApiCache(); }
-  const data = await apiFetch(method, url, body, isRaw);
+  const data = await apiFetch(method, url, body, isRaw, headers);
   if (method === 'GET') { apiCache.set(url, { data, pending: null }); saveApiCache(); }
   return data;
 }
 
-async function apiFetch(method, url, body, isRaw = false) {
-  const opt = { method, headers: {} };
+async function apiFetch(method, url, body, isRaw = false, headers = {}) {
+  const opt = { method, headers: { ...headers } };
   if (body !== undefined) {
     if (isRaw) {
       opt.body = body;
@@ -607,6 +607,11 @@ actions['cap-recognize'] = async (opt = {}) => {
   toast(n ? `${n}品 見つかったよ` : 'バーコードも期限も見つからなかった…', !n);
   if (n) location.hash = '#/review';
 };
+/** 同じ登録操作の再送で二重登録しないための操作番号 */
+function newOpKey() {
+  return (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`).replace(/[^A-Za-z0-9_-]/g, '');
+}
+
 /** 名前の分からないバーコードを、裏で商品データベースに問い合わせて埋める（同じJANは1回だけ） */
 async function fillProducts() {
   const rows = (cap.review || []).filter((r) => r.source === 'photo' && r.barcode && !r.productImage);
@@ -695,6 +700,12 @@ function reviewWarnings(r) {
   const warns = (r.warnings || []).filter((w) => !(w.startsWith('日付が過去') && !past) && !(w.startsWith('消費期限が過ぎています') && !past) && !(w.startsWith('期限の日付が見つかりません') && r.expiryDate));
   if (past && !warns.some((w) => w.startsWith('日付が過去') || w.startsWith('消費期限が過ぎています'))) warns.push(r.expiryType === 'consume' ? '消費期限が過ぎています。食べないでください' : '日付が過去です。正しい期限か確認してください');
   return warns;
+}
+/** 確認画面の行の期限の由来：写真で読んだ日付を確かめたもの＝印字、目安ボタン＝使い切り目安、手で打った＝利用者入力 */
+function reviewExpirySource(r) {
+  if (r.dateOrigin) return r.dateOrigin;
+  if (r.source === 'photo' && r.dateSource === 'ocr' && r.expiryDate) return 'printed';
+  return 'user';
 }
 function reviewState(r) {
   if (!r.name?.trim() || !r.expiryDate) return 'missing';
@@ -793,6 +804,7 @@ function drawReview(errors = {}) {
       const r = cap.review[Number(el.dataset.i)];
       r[el.dataset.k] = el.dataset.k === 'barcode' ? el.value.replace(/\s/g, '') : el.value;
       (r.edited ||= {})[el.dataset.k] = true; // 利用者が直した項目（自動の処理で上書きしない）
+      if (el.dataset.k === 'expiryDate') r.dateOrigin = 'user';
       revOpen.add(r.key); // 入力中のカードは勝手に閉じない
       if (el.dataset.k === 'name') {
         const f = catalog.find((c) => c.name === el.value.trim());
@@ -831,6 +843,7 @@ actions['rev-date'] = (el) => {
   revOpen.add(r.key);
   const d = new Date(TODAY + 'T00:00:00'); d.setDate(d.getDate() + Number(el.dataset.d));
   r.expiryDate = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  r.dateOrigin = 'target'; // 印字ではなく「使い切りの目安」
   saveCap(); drawReview();
 };
 actions['rev-confirm'] = (el) => {
@@ -845,6 +858,7 @@ actions['rev-remove'] = (el) => {
   drawReview();
 };
 actions['rev-submit'] = async (el) => {
+  if (el.disabled) return; // 連続タップ
   const rows = cap.review;
   // 画面側でも先にチェック（最終的な検証はサーバーで行う）
   const errors = {};
@@ -865,10 +879,18 @@ actions['rev-submit'] = async (el) => {
   el.disabled = true;
   el.innerHTML = '<span class="spinner"></span>登録中…';
   try {
-    const items = rows.map((r) => ({ name: r.name, quantity: r.quantity, storage: r.storage, location: r.location, expiryType: r.expiryType, expiryDate: r.expiryDate, barcode: r.barcode, note: '', photo: r.photo && !String(r.photo).startsWith('local-') ? r.photo : '' }));
-    const created = await api('POST', '/api/items/bulk', { items });
+    const items = rows.map((r) => ({
+      name: r.name, quantity: r.quantity, storage: r.storage, location: r.location, expiryType: r.expiryType, expiryDate: r.expiryDate, barcode: r.barcode, note: '',
+      photo: r.photo && !String(r.photo).startsWith('local-') ? r.photo : '',
+      expirySource: reviewExpirySource(r), confirmed: reviewExpirySource(r) === 'printed',
+    }));
+    // 通信が切れて再送しても二重登録しないよう、同じ確認内容には同じ操作番号を使う（内容を変えたら新しい番号）
+    const sig = JSON.stringify(items);
+    if (cap.submitSig !== sig) { cap.submitSig = sig; cap.submitKey = newOpKey(); saveCap(); }
+    const created = await api('POST', '/api/items/bulk', { items }, false, { 'Idempotency-Key': cap.submitKey });
     cap.photos = [];
     cap.review = null;
+    cap.submitKey = cap.submitSig = null;
     saveCap();
     toast(`${created.length}品を登録しました！`); haptic('success');
     location.hash = '#/stock?storage=all&sort=created';
@@ -1245,7 +1267,8 @@ function itemForm(it, isNew) {
       <button type="button" class="ipick" data-pick="${esc(c.name)}"><span><img src="/img/${esc(c.image)}" alt=""></span>${esc(c.name)}</button>`).join('')}</div>` : '';
   const quick = [[0, '今日'], [1, '明日'], [3, '3日'], [7, '1週間'], [14, '2週間'], [30, '1か月']];
   return `
-    <form id="item-form" class="iform" novalidate>
+    <form id="item-form" class="iform" novalidate data-new="${isNew ? 1 : ''}">
+      <input type="hidden" name="expirySource" value="${esc(it.expirySource || 'user')}">
       ${picks}
       <label class="iname"><span class="iphoto"><img id="f-photo" src="/img/${esc(img)}" alt=""></span>
         <input class="rname" name="name" list="dlg-food-names" maxlength="40" value="${esc(it.name)}" placeholder="食材の名前" aria-label="食材名" required></label>
@@ -1311,21 +1334,26 @@ function bindItemForm() {
     } catch (e) { out.innerHTML = `<p class="form-error">${esc(e.message)}</p>`; }
     ev.target.disabled = false;
   });
-  f.querySelectorAll('[data-quick]').forEach((b) => b.addEventListener('click', () => { f.expiryDate.value = addDays(TODAY, Number(b.dataset.quick)); syncItemForm(f); }));
+  const setSource = (v) => { f.expirySource.value = v; f.dataset.dateTouched = '1'; };
+  f.querySelectorAll('[data-quick]').forEach((b) => b.addEventListener('click', () => { f.expiryDate.value = addDays(TODAY, Number(b.dataset.quick)); setSource('target'); syncItemForm(f); }));
   f.querySelectorAll('[data-seg] button').forEach((b) => b.addEventListener('click', () => { f[b.parentElement.dataset.seg].value = b.dataset.v; syncItemForm(f); }));
   f.querySelectorAll('[data-pick]').forEach((b) => b.addEventListener('click', () => {
     const c = catalog.find((x) => x.name === b.dataset.pick);
     f.name.value = c.name; f.storage.value = c.storage; f.expiryType.value = c.expiryType;
-    if (TODAY && c.days) f.expiryDate.value = addDays(TODAY, c.days);
+    if (TODAY && c.days) { f.expiryDate.value = addDays(TODAY, c.days); setSource('catalog'); }
     syncItemForm(f);
   }));
   f.name.addEventListener('input', () => syncItemForm(f));
+  f.expiryDate.addEventListener('input', () => setSource('user'));
   f.expiryDate.addEventListener('change', () => syncItemForm(f));
   syncItemForm(f);
   return f;
 }
 function formData(f) {
-  return { name: f.name.value, expiryType: f.expiryType.value, expiryDate: f.expiryDate.value, storage: f.storage.value, location: f.location.value, quantity: f.quantity.value, barcode: f.barcode.value, note: f.note.value };
+  const d = { name: f.name.value, expiryType: f.expiryType.value, expiryDate: f.expiryDate.value, storage: f.storage.value, location: f.location.value, quantity: f.quantity.value, barcode: f.barcode.value, note: f.note.value };
+  // 期限の由来は、新規か日付を触ったときだけ送る（編集で保存場所だけ変えても由来は変えない）
+  if (f.dataset.new || f.dataset.dateTouched) d.expirySource = f.expirySource.value;
+  return d;
 }
 function showFormError(f, e) {
   document.getElementById('form-err').textContent = e.message;
@@ -1351,6 +1379,7 @@ actions['open-item'] = async (el) => {
       ${active ? `<span class="badge u-${it.urgency}">${esc(badgeText(it))}</span>` : `<span class="badge u-${it.status}">${it.status === 'used' ? '使い切り済み' : '廃棄済み'}</span>`}
       <p class="fixed-note" style="margin:4px 0 0">登録：${fmtTime(it.createdAt)}${it.finishedAt ? `・${it.status === 'used' ? '使い切り' : '廃棄'}：${fmtTime(it.finishedAt)}` : ''}</p></div>
       <button class="sheet-close" data-action="close-dialog" aria-label="閉じる">${ICON.close}</button></div>
+    ${['target', 'catalog'].includes(it.expirySource) ? `<p class="fixed-note src-note">${ICON.info}この日付は${it.expirySource === 'target' ? '使い切りの目安' : '食材の種類からの推定'}です。印字された期限ではありません。</p>` : ''}
     ${active ? `<div class="tip" style="margin:6px 0 10px"><img src="/img/${m.img}" alt=""><span class="bubble ${m.cls}">${esc(m.tip)}</span></div>` : ''}
     <datalist id="dlg-food-names">${catalog.map((c) => `<option value="${esc(c.name)}">`).join('')}</datalist>
     ${itemForm(it, false)}
@@ -1403,16 +1432,22 @@ actions['manual-add'] = async () => {
     const c = catalog?.find((x) => x.name === f.name.value.trim());
     if (c) { f.storage.value = c.storage; f.expiryType.value = c.expiryType; syncItemForm(f); }
   });
-  document.getElementById('dlg-create').onclick = async () => {
+  let opKey = null, opSig = null;
+  document.getElementById('dlg-create').onclick = async (ev) => {
+    const btn = ev.currentTarget;
+    if (btn.disabled) return; // 連続タップ
     const data = formData(f);
     const ce = clientCheck(data);
     if (ce) return showFormError(f, ce);
+    const sig = JSON.stringify(data);
+    if (sig !== opSig) { opSig = sig; opKey = newOpKey(); }
+    btn.disabled = true;
     try {
-      const it = await api('POST', '/api/items', data);
+      const it = await api('POST', '/api/items', data, false, { 'Idempotency-Key': opKey });
       closeDialog();
       toast(`${it.name}を登録しました！`); haptic('success');
       route();
-    } catch (e) { showFormError(f, e); }
+    } catch (e) { btn.disabled = false; showFormError(f, e); }
   };
 };
 

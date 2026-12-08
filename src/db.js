@@ -11,6 +11,8 @@ const { createProducts } = require('./products');
 const STORAGES = ['fridge', 'freezer', 'pantry'];
 const EXPIRY_TYPES = ['consume', 'best']; // 消費期限 / 賞味期限
 const STATUSES = ['active', 'used', 'discarded'];
+// 期限の由来：印字をOCRで読み利用者が確認 / 利用者が印字を見て入力 / 使い切り目安（3日後など）/ カタログからの推定 / 不明
+const EXPIRY_SOURCES = ['printed', 'user', 'target', 'catalog', 'unknown'];
 
 const DEFAULT_SETTINGS = {
   soonDays: 3, // 「期限注意」とみなす日数
@@ -85,6 +87,16 @@ async function openDb({ url, authToken, path: filePath }) {
       value TEXT NOT NULL
     );
 
+    -- 同じ登録操作の二重実行を防ぐ（Idempotency-Key）。登録と同じトランザクションで書く
+    CREATE TABLE IF NOT EXISTS idempotency (
+      key          TEXT PRIMARY KEY,
+      request_hash TEXT NOT NULL,
+      created_at   TEXT NOT NULL
+    );
+
+    -- 条件付き更新の失敗をトランザクションごと取り消すための見張り（changes() が 1 でなければ CHECK で失敗させる）
+    CREATE TABLE IF NOT EXISTS op_guard (ok INTEGER NOT NULL CHECK (ok = 1));
+
     CREATE TABLE IF NOT EXISTS products (
       barcode    TEXT PRIMARY KEY,
       found      INTEGER NOT NULL,
@@ -93,7 +105,28 @@ async function openDb({ url, authToken, path: filePath }) {
       fetched_at TEXT NOT NULL
     );
   `);
+  await migrate(db);
   return db;
+}
+
+/**
+ * 追加だけの移行（何度実行しても同じ結果。既存の値は書き換えない）
+ * - items.expiry_source: 期限の由来。既存データは推測せず 'unknown'
+ * - items.confirmed_at:  利用者が印字を確認した日時（既存は NULL）
+ * - items.idem_key:      どの登録操作で作られたか（二重登録の防止用）
+ */
+async function migrate(db) {
+  const cols = new Set((await db.all('PRAGMA table_info(items)')).map((c) => c.name));
+  const add = [
+    ['expiry_source', "ALTER TABLE items ADD COLUMN expiry_source TEXT NOT NULL DEFAULT 'unknown'"],
+    ['confirmed_at', 'ALTER TABLE items ADD COLUMN confirmed_at TEXT'],
+    ['idem_key', 'ALTER TABLE items ADD COLUMN idem_key TEXT'],
+  ];
+  for (const [c, sql] of add) {
+    if (cols.has(c)) continue;
+    try { await db.run(sql); } catch (e) { if (!/duplicate column/i.test(String(e.message))) throw e; } // 別インスタンスが同時に追加した場合
+  }
+  await db.run('CREATE INDEX IF NOT EXISTS idx_items_idem ON items(idem_key)');
 }
 
 /** 結果の行を普通のオブジェクト（{列名: 値}）にする */
@@ -158,6 +191,13 @@ function validateItem(input, partial = false) {
     if (y < 2000 || y > 2100) throw new ValidationError('期限の年が範囲外です（2000〜2100年）', 'expiryDate');
     out.expiryDate = input.expiryDate;
   }
+  if (input.expirySource !== undefined || !partial) {
+    const v = input.expirySource ?? 'unknown';
+    if (!EXPIRY_SOURCES.includes(v)) throw new ValidationError('期限の由来が正しくありません', 'expirySource');
+    out.expirySource = v;
+  }
+  if (input.confirmed !== undefined && typeof input.confirmed !== 'boolean') throw new ValidationError('確認の指定が正しくありません', 'confirmed');
+  if (input.confirmed !== undefined) out.confirmed = input.confirmed;
   return out;
 }
 
@@ -188,6 +228,8 @@ function toItem(row, today = dates.today(), soonDays = DEFAULT_SETTINGS.soonDays
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     finishedAt: row.finished_at,
+    expirySource: row.expiry_source || 'unknown',
+    confirmedAt: row.confirmed_at || null,
     daysLeft,
     urgency,
   };
@@ -233,37 +275,70 @@ function createRepo(db) {
   };
 
   const getItem = async (id) => (await mapRows([await getRow(id)]))[0];
+  /** まとめて取得（1件でも無ければ 404）。並びは ids の順 */
+  const getRows = async (ids) => {
+    if (ids.length > 200) throw new ValidationError('一度に操作できるのは200件までです');
+    const rows = await db.all(`SELECT * FROM items WHERE id IN (${ids.map(() => '?').join(',')})`, ...ids);
+    const by = new Map(rows.map((r) => [Number(r.id), r]));
+    return ids.map((id) => { const r = by.get(id); if (!r) throw new NotFoundError('食材が見つかりません（削除された可能性があります）'); return r; });
+  };
 
   const rememberStmt = (barcode, name) => [
     'INSERT INTO barcode_names(barcode,name,updated_at) VALUES (?,?,?) ON CONFLICT(barcode) DO UPDATE SET name=excluded.name, updated_at=excluded.updated_at',
     barcode, name, dates.nowString(),
   ];
 
-  const insertStmt = (d, now) => [
-    `INSERT INTO items(name,quantity,storage,location,expiry_type,expiry_date,barcode,note,photo,status,created_at,updated_at)
-     VALUES (?,?,?,?,?,?,?,?,?,'active',?,?) RETURNING id`,
+  const insertStmt = (d, now, key) => [
+    `INSERT INTO items(name,quantity,storage,location,expiry_type,expiry_date,barcode,note,photo,status,created_at,updated_at,expiry_source,confirmed_at,idem_key)
+     VALUES (?,?,?,?,?,?,?,?,?,'active',?,?,?,?,?) RETURNING id`,
     d.name, d.quantity, d.storage, d.location, d.expiryType, d.expiryDate, d.barcode, d.note, d.photo, now, now,
+    d.expirySource, d.confirmed ? now : null, key,
   ];
 
-  /** 登録（1件でも複数でも）。全件を1つのトランザクションで書き込む */
-  const insertAll = async (valid) => {
-    const now = dates.nowString();
-    const stmts = [];
-    for (const d of valid) {
-      stmts.push(insertStmt(d, now));
-      if (d.barcode) stmts.push(rememberStmt(d.barcode, d.name));
-    }
-    const results = await db.batch(stmts);
-    const ids = results.filter((r) => r.columns.includes('id')).map((r) => Number(r.rows[0][0]));
-    // 商品画像を調べてキャッシュしておく（失敗しても登録には影響しない）
-    await Promise.all([...new Set(valid.map((d) => d.barcode).filter(Boolean))].map((c) => products.lookup(c).catch(() => {})));
-    return ids;
+  const hashOf = (v) => require('node:crypto').createHash('sha256').update(JSON.stringify(v)).digest('hex');
+  const checkKey = (key) => {
+    if (key === undefined || key === null || key === '') return null;
+    if (typeof key !== 'string' || !/^[A-Za-z0-9_-]{8,80}$/.test(key)) throw new ValidationError('Idempotency-Key の形式が正しくありません');
+    return key;
   };
 
-  const createItem = async (input) => getItem((await insertAll([validateItem(input)]))[0]);
+  /**
+   * 登録（1件でも複数でも）。全件を1つのトランザクションで書き込む。
+   * key（Idempotency-Key）があれば、同じ操作の再送では新しく作らず、前に作った食材を返す。
+   * 冪等性の記録と食材の保存は同じトランザクションなので、どちらか片方だけ残ることはない。
+   */
+  const insertAll = async (valid, key) => {
+    key = checkKey(key);
+    const hash = key ? hashOf(valid) : null;
+    const now = dates.nowString();
+    const stmts = [];
+    if (key) stmts.push(['INSERT INTO idempotency(key,request_hash,created_at) VALUES (?,?,?)', key, hash, now]);
+    for (const d of valid) {
+      stmts.push(insertStmt(d, now, key));
+      // 学習（バーコード→名前）は登録時に更新。未確認のOCR名は登録前の確認を経ているので、ここでは登録された名前を覚える
+      if (d.barcode) stmts.push(rememberStmt(d.barcode, d.name));
+    }
+    try {
+      const results = await db.batch(stmts);
+      return results.filter((r) => r.columns.includes('id')).map((r) => Number(r.rows[0][0]));
+    } catch (e) {
+      if (!key || !/UNIQUE|constraint/i.test(String(e.message))) throw e;
+      const prev = await db.get('SELECT request_hash FROM idempotency WHERE key = ?', key);
+      if (!prev) throw e;
+      if (prev.request_hash !== hash) throw Object.assign(new Error('同じ操作番号で違う内容が送られました。画面を開き直してください'), { status: 409 });
+      return (await db.all('SELECT id FROM items WHERE idem_key = ? ORDER BY id', key)).map((r) => Number(r.id));
+    }
+    // 商品情報（外部）は登録の成否と切り離す。画面側が /api/products/:code で取り直す
+  };
+
+  const createItem = async (input, key) => {
+    const ids = await insertAll([validateItem(input)], key);
+    if (!ids.length) throw new NotFoundError('前に登録した食材が見つかりません（削除された可能性があります）');
+    return getItem(ids[0]);
+  };
 
   /** まとめて登録。1件でも不正なら何も登録しない */
-  const createItems = async (list) => {
+  const createItems = async (list, key) => {
     if (!Array.isArray(list) || list.length === 0) throw new ValidationError('登録する食材がありません');
     if (list.length > 100) throw new ValidationError('一度に登録できるのは100件までです');
     const valid = list.map((input, i) => {
@@ -277,54 +352,73 @@ function createRepo(db) {
         throw e;
       }
     });
-    const ids = await insertAll(valid);
-    return Promise.all(ids.map(getItem));
+    const ids = await insertAll(valid, key);
+    return mapRows(ids.length ? await db.all(`SELECT * FROM items WHERE id IN (${ids.map(() => '?').join(',')}) ORDER BY id`, ...ids) : []);
   };
 
-  const COLS = { name: 'name', quantity: 'quantity', storage: 'storage', location: 'location', expiryType: 'expiry_type', expiryDate: 'expiry_date', barcode: 'barcode', note: 'note', photo: 'photo' };
-  const updateStmts = (row, v) => {
-    const keys = Object.keys(v);
-    if (keys.length === 0) return [];
-    const stmts = [[`UPDATE items SET ${keys.map((k) => `${COLS[k]} = ?`).join(', ')}, updated_at = ? WHERE id = ?`, ...keys.map((k) => v[k]), dates.nowString(), row.id]];
-    const barcode = v.barcode ?? row.barcode;
-    if (barcode) stmts.push(rememberStmt(barcode, v.name ?? row.name));
+  const COLS = { name: 'name', quantity: 'quantity', storage: 'storage', location: 'location', expiryType: 'expiry_type', expiryDate: 'expiry_date', barcode: 'barcode', note: 'note', photo: 'photo', expirySource: 'expiry_source' };
+  // 直前の UPDATE / DELETE がちょうど1行に効いたことを確かめる。違えば CHECK 失敗でトランザクション全体を取り消す
+  const GUARD = [['INSERT INTO op_guard(ok) VALUES (changes())'], ['DELETE FROM op_guard']];
+  const CONFLICT = () => Object.assign(new Error('ほかの端末で先に変更されました。画面を更新してからもう一度試してください'), { status: 409 });
+  const runGuarded = async (stmts) => {
+    try { return await db.batch(stmts); } catch (e) {
+      if (/CHECK constraint failed/i.test(String(e.message)) && /op_guard|ok = 1/i.test(String(e.message))) throw CONFLICT();
+      if (/CHECK constraint failed/i.test(String(e.message))) throw CONFLICT();
+      throw e;
+    }
+  };
+  /** status を条件にした更新（読んだ時から別の操作で変わっていたら失敗させる） */
+  const updateStmts = (row, v, { status = 'active' } = {}) => {
+    const keys = Object.keys(v).filter((k) => COLS[k]);
+    if (keys.length === 0 && v.confirmed === undefined) return [];
+    const now = dates.nowString();
+    const sets = keys.map((k) => `${COLS[k]} = ?`);
+    const args = keys.map((k) => v[k]);
+    if (v.confirmed !== undefined) { sets.push('confirmed_at = ?'); args.push(v.confirmed ? now : null); }
+    const stmts = [[`UPDATE items SET ${sets.join(', ')}, updated_at = ? WHERE id = ? AND status = ?`, ...args, now, row.id, status], ...GUARD];
+    // 学習済み商品名は、名前かバーコードを明示的に変えたときだけ更新（保存場所の変更などで古い名前に戻さない）
+    if (v.name !== undefined || v.barcode !== undefined) {
+      const barcode = v.barcode ?? row.barcode;
+      if (barcode) stmts.push(rememberStmt(barcode, v.name ?? row.name));
+    }
     return stmts;
   };
 
   const updateItem = async (id, input) => {
     const row = await getRow(id);
     const v = validateItem(input, true);
-    const stmts = updateStmts(row, v);
-    if (stmts.length) await db.batch(stmts);
-    if (v.barcode) await products.lookup(v.barcode).catch(() => {});
+    const stmts = updateStmts(row, v, { status: row.status });
+    if (stmts.length) await runGuarded(stmts);
     return getItem(id);
   };
 
   const uniqIds = (ids) => {
     if (!Array.isArray(ids) || ids.length === 0) throw new ValidationError('食材を選んでください');
-    return [...new Set(ids.map(Number))];
+    const list = [...new Set(ids.map(Number))];
+    if (list.some((n) => !Number.isSafeInteger(n) || n < 1)) throw new ValidationError('食材の指定が正しくありません');
+    return list;
   };
 
   /** 使い切り(used)・廃棄(discarded)・在庫に戻す(restored)。先に全件を確認してから、まとめて書き込む */
   const finishItems = async (ids, action) => {
     if (!['used', 'discarded', 'restored'].includes(action)) throw new ValidationError('操作の種類が正しくありません');
     const list = uniqIds(ids);
-    const rows = [];
-    for (const id of list) rows.push(await getRow(id));
+    const rows = await getRows(list);
     const now = dates.nowString();
     const stmts = [];
     for (const row of rows) {
+      // 状態の確認と更新を同じ UPDATE の条件で行う（同時に別の端末が操作しても二重にならない）
       if (action === 'restored') {
         if (row.status === 'active') throw new ValidationError(`「${row.name}」はすでに在庫にあります`);
-        stmts.push(["UPDATE items SET status='active', finished_at=NULL, updated_at=? WHERE id=?", now, row.id]);
+        stmts.push(["UPDATE items SET status='active', finished_at=NULL, updated_at=? WHERE id=? AND status IN ('used','discarded')", now, row.id], ...GUARD);
       } else {
         if (row.status !== 'active') throw new ValidationError(`「${row.name}」はすでに${row.status === 'used' ? '使い切り' : '廃棄'}済みです`);
-        stmts.push(['UPDATE items SET status=?, finished_at=?, updated_at=? WHERE id=?', action, now, now, row.id]);
+        stmts.push(["UPDATE items SET status=?, finished_at=?, updated_at=? WHERE id=? AND status='active'", action, now, now, row.id], ...GUARD);
       }
       stmts.push(['INSERT INTO history(item_id,item_name,action,at) VALUES (?,?,?,?)', row.id, row.name, action, now]);
     }
-    await db.batch(stmts);
-    return Promise.all(list.map(getItem));
+    await runGuarded(stmts);
+    return mapRows(await getRows(list));
   };
 
   /** まとめて保存場所を変更 */
@@ -332,17 +426,17 @@ function createRepo(db) {
     if (!STORAGES.includes(storage)) throw new ValidationError('保存場所を選んでください', 'storage');
     const list = uniqIds(ids);
     const stmts = [];
-    for (const id of list) stmts.push(...updateStmts(await getRow(id), { storage, location: '' }));
-    await db.batch(stmts);
-    return Promise.all(list.map(getItem));
+    for (const row of await getRows(list)) stmts.push(...updateStmts(row, { storage, location: '' }, { status: row.status }));
+    await runGuarded(stmts);
+    return mapRows(await getRows(list));
   };
 
   /** 登録の取り消し（間違えて登録したとき用。食材は完全削除、履歴は名前だけ残す） */
   const deleteItem = async (id) => {
     const row = await getRow(id);
-    await db.batch([
+    await runGuarded([
       ['UPDATE history SET item_id = NULL WHERE item_id = ?', row.id],
-      ['DELETE FROM items WHERE id = ?', row.id],
+      ['DELETE FROM items WHERE id = ?', row.id], ...GUARD,
     ]);
     return { id: row.id };
   };
@@ -461,4 +555,4 @@ function createRepo(db) {
   };
 }
 
-module.exports = { openDb, createRepo, ValidationError, NotFoundError, STORAGES, EXPIRY_TYPES, STATUSES };
+module.exports = { openDb, createRepo, ValidationError, NotFoundError, STORAGES, EXPIRY_TYPES, STATUSES, EXPIRY_SOURCES };
