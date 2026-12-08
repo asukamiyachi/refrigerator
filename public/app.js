@@ -374,7 +374,7 @@ async function renderHome(_p, alive) {
   const hour = new Date().getHours();
   const hello = hour < 5 ? 'こんばんは' : hour < 11 ? 'おはよう' : hour < 18 ? 'こんにちは' : 'こんばんは';
   const urgentN = c.useToday;
-  const mood = urgentN || s.expired.length ? 'mon-chef.png' : 'mon-earth.png';
+  const mood = urgentN || c.expired ? 'mon-chef.png' : 'mon-earth.png';
   const line = !c.total ? '冷蔵庫はからっぽ' : urgentN ? '' : '急ぐ食材はないよ';
 
   $main.innerHTML = `
@@ -390,7 +390,7 @@ async function renderHome(_p, alive) {
 
     <div class="hstats">
       <a href="#/stock?due=soon" class="hs soon"><b data-count="${c.caution}">0</b><small>もうすぐ</small></a>
-      <a href="#/stock?storage=all&due=expired" class="hs exp"><b data-count="${s.expired.length}">0</b><small>期限切れ</small></a>
+      <a href="#/stock?storage=all&due=expired" class="hs exp"><b data-count="${c.expired}">0</b><small>期限切れ</small></a>
       <a href="#/stock?storage=all" class="hs all"><b data-count="${c.total}">0</b><small>在庫</small></a>
     </div>
 
@@ -1233,7 +1233,7 @@ async function renderToday(_p, alive) {
     ${mi.total ? `<div class="tlist">${todo.map((it, k) => mrow(it, k, false)).join('')}${done.map((it, k) => mrow(it, todo.length + k, true)).join('')}</div>`
       : `<div class="tempty"><img src="/img/mon-green.png" alt=""><p>今日・明日が期限の食材はありません</p></div>`}
 
-    ${s.expired.length ? `<h2 class="sgroup tgroup">期限切れ<span>${s.expired.length}</span><a href="#/stock?storage=all&due=expired">一覧${ICON.chev}</a></h2>
+    ${s.expired.length ? `<h2 class="sgroup tgroup">期限切れ<span>${s.counts.expired}</span><a href="#/stock?storage=all&due=expired">一覧${ICON.chev}</a></h2>
       <div class="tlist">${s.expired.slice(0, 3).map(xrow).join('')}</div>` : ''}
 
     ${s.recipes.length ? `<h2 class="sgroup tgroup">作れそうなレシピ</h2>
