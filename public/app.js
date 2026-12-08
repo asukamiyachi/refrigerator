@@ -13,7 +13,28 @@ function esc(v) {
 }
 
 /** API呼び出し。失敗したら message 付きの Error を投げる */
+// GET の結果を覚えておき、タブ移動ではまずそれで即表示 → 裏で最新を取り直す（stale-while-revalidate）
+const apiCache = new Map();
 async function api(method, url, body, isRaw = false) {
+  if (method === 'GET' && apiCache.has(url) && !api.fresh) {
+    const hit = apiCache.get(url);
+    if (!hit.pending) {
+      hit.pending = apiFetch(method, url).then((d) => {
+        hit.pending = null;
+        const changed = JSON.stringify(d) !== JSON.stringify(hit.data);
+        hit.data = d;
+        if (changed) api.onStale?.();
+      }).catch(() => { hit.pending = null; });
+    }
+    return hit.data;
+  }
+  if (method !== 'GET') apiCache.clear();
+  const data = await apiFetch(method, url, body, isRaw);
+  if (method === 'GET') apiCache.set(url, { data, pending: null });
+  return data;
+}
+
+async function apiFetch(method, url, body, isRaw = false) {
   const opt = { method, headers: {} };
   if (body !== undefined) {
     if (isRaw) {
@@ -238,6 +259,17 @@ async function route() {
   route.lastPage = page;
 }
 window.addEventListener('hashchange', route);
+// 裏で取り直した最新データが変わっていたら、入力中でなければ今の画面を描き直す
+api.onStale = () => {
+  clearTimeout(api.staleTimer);
+  api.staleTimer = setTimeout(() => {
+    if (!['home', 'stock', 'today'].includes(route.lastPage)) return;
+    const a = document.activeElement;
+    if (a && $main.contains(a) && /INPUT|TEXTAREA|SELECT/.test(a.tagName)) return;
+    if (document.querySelector('dialog[open]')) return;
+    route();
+  }, 150);
+};
 
 // クリック操作は data-action でまとめて処理
 const actions = {};
