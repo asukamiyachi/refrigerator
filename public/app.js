@@ -1025,7 +1025,7 @@ function stockUrls(st = stockState) {
   if (st.q) q.set('q', st.q);
   if (st.due && isActive) q.set('due', st.due);
   return [
-    '/api/items?status=active' + (st.q ? '&q=' + encodeURIComponent(st.q) : '') + (st.due ? '&due=' + st.due : ''),
+    '/api/items/counts?status=active' + (st.q ? '&q=' + encodeURIComponent(st.q) : '') + (st.due ? '&due=' + st.due : ''),
     '/api/items?' + q + (st.storage && isActive ? '&storage=' + st.storage : ''),
     '/api/settings',
   ];
@@ -1040,10 +1040,9 @@ async function drawStock(alive = () => true) {
   // 検索条件を続けて変えたり、別の画面へ移ったりしたときに、遅れて返った古い結果で描き直さない
   const my = (drawStock.gen = (drawStock.gen || 0) + 1);
   const tok = route.token;
-  const [all, list, s] = await Promise.all(stockUrls().map((u) => api('GET', u)));
+  const [cnt, list, s] = await Promise.all(stockUrls().map((u) => api('GET', u)));
   if (!alive() || my !== drawStock.gen || tok !== route.token) return;
-  const counts = { fridge: 0, freezer: 0, pantry: 0 };
-  all.forEach((i) => counts[i.storage]++);
+  const counts = { fridge: 0, freezer: 0, pantry: 0, ...cnt }; // サーバーで全件を数えた件数
   for (const id of [...st.selected]) if (!list.some((i) => i.id === id)) st.selected.delete(id);
 
   const focusSearch = document.activeElement?.id === 'stock-q';

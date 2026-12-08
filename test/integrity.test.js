@@ -192,6 +192,10 @@ test('在庫が500件を超えても件数は正しい（500・501・1000件）'
       assert.equal(s.counts.byStorage.fridge + s.counts.byStorage.freezer, target);
       assert.equal(s.counts.expiredConsume, Array.from({ length: target }, (_, i) => i).filter((i) => i % 4 === 1).length);
       assert.ok(s.expired.length <= 50); // 一覧は上限つき（全件を毎回送らない）
+      const c = (await t.call('GET', '/api/items/counts?status=active')).body;
+      assert.equal(c.fridge + c.freezer + c.pantry, target); // 在庫タブの件数も全件
+      const ce = (await t.call('GET', '/api/items/counts?status=active&due=expired')).body;
+      assert.equal(ce.fridge + ce.freezer, Math.floor(target / 2));
     }
   } finally { t.close(); }
 });
