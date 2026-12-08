@@ -76,8 +76,8 @@ async function createApp({ dbPath, dataDir, dbUrl, dbAuthToken, auth = createAut
       return { ...s, recipes: recommend(await repo.listItems({ status: 'active' })) };
     }],
     ['GET', /^\/api\/items$/, (_req, _m, url) => repo.listItems(Object.fromEntries(url.searchParams))],
-    ['POST', /^\/api\/items$/, async (req) => repo.createItem(await readJson(req)), 201],
-    ['POST', /^\/api\/items\/bulk$/, async (req) => repo.createItems((await readJson(req)).items), 201],
+    ['POST', /^\/api\/items$/, async (req) => repo.createItem(await readJson(req), req.headers['idempotency-key']), 201],
+    ['POST', /^\/api\/items\/bulk$/, async (req) => repo.createItems((await readJson(req))?.items, req.headers['idempotency-key']), 201],
     ['POST', /^\/api\/items\/actions$/, async (req) => {
       const b = await readJson(req);
       if (b.action === 'move') return repo.moveItems(b.ids, b.storage);

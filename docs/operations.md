@@ -32,3 +32,34 @@
 
 - アプリ：Vercel の Deployments から前のデプロイを Promote する。
 - ログインだけ止めたい：`APP_PASSWORD` を削除して再デプロイ（データは消えない）。
+
+## DB の移行（PR B 以降）
+
+起動時に自動で次を行う（追加だけ。既存の行の値は変えない。何度実行しても同じ）：
+
+- `items` に列を追加：`expiry_source`（既定 `'unknown'`）、`confirmed_at`（NULL）、`idem_key`（NULL）
+- テーブルを追加：`idempotency`（二重登録防止）、`op_guard`（同時操作の検出用。常に空）
+- 索引を追加：`idx_items_idem`
+
+既存の食材の `expiry_source` は `unknown`（印字かどうか分からない）のまま。推測で「確認済み」にはしない。
+
+### 本番に出す前のバックアップ（管理者が実施）
+
+```
+turso db shell <DB名> .dump > backup-YYYYMMDD.sql
+```
+
+件数の確認：`SELECT COUNT(*) FROM items; SELECT COUNT(*) FROM history; SELECT COUNT(*) FROM barcode_names;` を移行前後で比べる。
+
+### 移行に失敗したとき
+
+- 追加した列・表は古いアプリから見えても害はない（使われないだけ）。アプリを前のデプロイに戻せば動く。
+- どうしても元に戻す場合は、バックアップから新しいDBを作り（`turso db create <新DB> --from-dump backup.sql`）、`TURSO_DATABASE_URL` を差し替える。
+
+## 保存先の決め方（PR B 以降）
+
+| 環境 | TURSO_DATABASE_URL あり | なし |
+|---|---|---|
+| 本番（`VERCEL_ENV=production`） | Turso に保存 | **503 で保存を止める**（`ALLOW_TEMPORARY_DB=1` のときだけ /tmp に一時保存） |
+| プレビュー | Turso に保存 | /tmp に一時保存（画面に「お試し版」と表示） |
+| 手元（`npm start`） | Turso | `data/app.db`（SQLite） |
