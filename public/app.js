@@ -418,16 +418,79 @@ const cap = JSON.parse(sessionStorage.getItem('capture') || 'null') || { photos:
 function saveCapQuiet() { try { saveCap(); } catch { /* 知らせ済み */ } }
 function saveCap() {
   try {
-    sessionStorage.setItem('capture', JSON.stringify(cap));
+    // 写真は IndexedDB に置き、ここには画面表示用の一時URL（blob:）を保存しない。旧版の data: URL はそのまま残す
+    sessionStorage.setItem('capture', JSON.stringify(cap, (k, v) => (k === 'url' && typeof v === 'string' && v.startsWith('blob:') ? undefined : v)));
   } catch (e) {
     // 容量不足：画面の内容は残したまま、保存できなかったことだけ知らせる
     if (!saveCap.warned) { saveCap.warned = true; toast('写真が多くて一時保存できません。画面を閉じると消えるので、先に登録するか写真を減らしてね', true); }
     throw e;
   }
 }
+// ============ 撮影した写真の保存（IndexedDB。端末の中だけ。サーバーには送らない） ============
+// 元の写真（読み取り用）と縮小画像（表示用）を Blob で保存し、cap.photos には写真IDだけを持つ。
+// 保持期間：登録・削除・クリアで消す。放置された写真は24時間で消す。容量が足りなければメモリだけで扱う
+const PhotoStore = (() => {
+  const TTL = 24 * 3600 * 1000;
+  let dbp = null;
+  const open = () => (dbp ||= new Promise((ok, ng) => {
+    if (!window.indexedDB) return ng(new Error('no indexedDB'));
+    const r = indexedDB.open('monster-photos', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('photos', { keyPath: 'id' });
+    r.onsuccess = () => ok(r.result);
+    r.onerror = () => ng(r.error);
+  }).catch((e) => { dbp = null; throw e; }));
+  const tx = async (mode, fn) => {
+    const db = await open();
+    return new Promise((ok, ng) => {
+      const t = db.transaction('photos', mode);
+      const req = fn(t.objectStore('photos'));
+      t.oncomplete = () => ok(req?.result);
+      t.onerror = t.onabort = () => ng(t.error || new Error('IndexedDB'));
+    });
+  };
+  return {
+    put: (id, file, thumb) => tx('readwrite', (st) => st.put({ id, file, thumb, at: Date.now() })),
+    get: (id) => tx('readonly', (st) => st.get(id)).catch(() => null),
+    del: (id) => tx('readwrite', (st) => st.delete(id)).catch(() => {}),
+    /** 使われていない・古い写真を消す（壊れたデータもここで片付く） */
+    async sweep(keep) {
+      try {
+        const all = await tx('readonly', (st) => st.getAll());
+        for (const r of all || []) if (!keep.has(r.id) || Date.now() - (r.at || 0) > TTL) await this.del(r.id);
+      } catch { /* IndexedDB が使えない端末では何もしない */ }
+    },
+  };
+})();
+const photoUrls = new Map(); // 写真ID → 表示用の blob: URL（不要になったら revoke）
+function forgetPhoto(id) {
+  const u = photoUrls.get(id);
+  if (u) URL.revokeObjectURL(u);
+  photoUrls.delete(id);
+  localFiles.delete(id);
+  PhotoStore.del(id);
+}
+/** 再読み込み後：保存した縮小画像から表示用URLを作り直す。見つからない写真はエラー表示 */
+async function restorePhotos() {
+  let changed = false;
+  for (const p of cap.photos) {
+    if (!p.id || (p.url && p.url.startsWith('data:'))) continue;
+    const rec = await PhotoStore.get(p.id);
+    if (rec?.thumb) {
+      const u = URL.createObjectURL(rec.thumb);
+      photoUrls.set(p.id, u); p.url = u;
+      if (rec.file) localFiles.set(p.id, rec.file);
+    } else if (p.state !== 'error') {
+      Object.assign(p, { state: 'error', error: '保存していた写真が見つかりません（時間がたったか、端末の容量が足りなかった可能性があります）。消して撮り直してください' });
+    }
+    changed = true;
+  }
+  PhotoStore.sweep(new Set(cap.photos.map((p) => p.id)));
+  if (changed && /^#\/(capture|review)/.test(location.hash)) { if (location.hash.startsWith('#/capture')) drawCapture(); else drawReview(); }
+}
+
 // 再読み込みで「読み取り中」「準備中」のまま止まらないようにする（読み取りの続きは、写真が残っていれば押し直せる）
 for (const p of cap.photos) {
-  if (p.state === 'recognizing') p.state = p.url ? 'ready' : 'error';
+  if (p.state === 'recognizing') p.state = p.id ? 'ready' : 'error';
   if (p.state === 'uploading') p.state = 'error', p.error = '写真の準備中に画面が閉じられました。もう一度選んでください';
 }
 cap.removed ||= [];
@@ -536,7 +599,7 @@ function toCanvas(img, max) {
   c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
   return c;
 }
-/** 写真を端末内で縮小して、画面表示・一時保存用の画像にする */
+/** 写真を端末内で縮小して、画面表示用の画像（Blob）にする */
 async function makeLocalPhoto(file) {
   let img;
   try { img = await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch {
@@ -544,9 +607,10 @@ async function makeLocalPhoto(file) {
   }
   const c = toCanvas(img, 900);
   if (img.close) img.close();
-  const url = c.toDataURL('image/jpeg', 0.72);
+  const blob = await new Promise((ok) => c.toBlob(ok, 'image/jpeg', 0.72));
   c.width = c.height = 0;
-  return url;
+  if (!blob) throw new Error('写真を開けませんでした');
+  return blob;
 }
 let recognizeCtl = null; // 読み取りの中止用
 async function recognizeLocal(p, signal) {
@@ -591,7 +655,12 @@ async function addFiles(files) {
       // 写真はサーバーに送らず、端末の中で読む
       const id = `local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       localFiles.set(id, f);
-      Object.assign(p, { id, local: true, url: await makeLocalPhoto(f), state: 'ready' });
+      const thumb = await makeLocalPhoto(f);
+      const url = URL.createObjectURL(thumb);
+      photoUrls.set(id, url);
+      Object.assign(p, { id, local: true, url, state: 'ready' });
+      // 画面を閉じても続きができるよう端末に保存（容量不足なら、この画面を開いている間だけ使える）
+      PhotoStore.put(id, f, thumb).catch(() => { if (!addFiles.warned) { addFiles.warned = true; toast('端末の容量が足りないため、写真は画面を閉じると消えます', true); } });
     } catch (e) {
       cap.photos.splice(cap.photos.indexOf(p), 1);
       toast(`${f.name}：${e.message}`, true);
@@ -610,7 +679,7 @@ actions['cap-remove'] = async (el) => {
   const p = cap.photos[i];
   if (!p) return;
   if (p.state === 'recognizing' && recognizeCtl) recognizeCtl.abort();
-  localFiles.delete(p.id);
+  forgetPhoto(p.id);
   cap.photos.splice(i, 1);
   if (cap.review) cap.review = cap.review.filter((r) => r.photo !== p.id || r.source === 'manual');
   saveCapQuiet();
@@ -621,7 +690,7 @@ actions['cap-clear'] = async () => {
   if (!(await confirmBox('選んだ写真をすべて削除しますか？', '認識結果の確認中の内容も消えます（登録済みの食材は消えません）。', '全部消す'))) return;
   if (recognizeCtl) recognizeCtl.abort();
   cap.session++;
-  localFiles.clear();
+  for (const p of cap.photos) forgetPhoto(p.id);
   cap.photos = [];
   cap.review = null;
   cap.removed = [];
@@ -987,11 +1056,11 @@ actions['rev-submit'] = async (el) => {
     const sig = JSON.stringify(items);
     if (cap.submitSig !== sig) { cap.submitSig = sig; cap.submitKey = newOpKey(); saveCapQuiet(); }
     const created = await api('POST', '/api/items/bulk', { items }, false, { 'Idempotency-Key': cap.submitKey });
+    for (const p of cap.photos) forgetPhoto(p.id); // 登録したら写真は消す（元の写真への参照も手放す）
     cap.photos = [];
     cap.review = null;
     cap.removed = [];
     cap.session++;
-    localFiles.clear(); // 元の写真（File）への参照を手放す
     cap.submitKey = cap.submitSig = null;
     saveCapQuiet();
     toast(`${created.length}品を登録しました！`); haptic('success');
@@ -1574,6 +1643,7 @@ function showTempBanner() {
 function clearUserData() {
   apiCache.clear();
   try { localStorage.removeItem(CACHE_KEY); sessionStorage.removeItem('capture'); } catch { /* 無視 */ }
+  PhotoStore.sweep(new Set()); // 撮影中の写真も消す
 }
 function needLogin() {
   authInfo.loggedIn = false;
@@ -1624,6 +1694,7 @@ actions.logout = async () => {
 };
 
 function startApp() {
+  restorePhotos();
   showTempBanner();
   route();
   // 最初の画面が出たら、ほかのタブのデータも裏で取っておく（初めて開くタブもすぐ出る）
