@@ -404,6 +404,9 @@ function createRepo(db) {
     for (const it of active) byStorage[it.storage]++;
 
     const expired = active.filter((i) => i.urgency === 'expired');
+    // 消費期限切れは「食べない」前提。使う候補（今日使うべき・早めに使いたい）には入れず、処分の確認を促す
+    const expiredConsume = expired.filter((i) => i.expiryType === 'consume');
+    const expiredBest = expired.filter((i) => i.expiryType !== 'consume');
     const dueToday = active.filter((i) => i.urgency === 'today');
     const dueTomorrow = active.filter((i) => i.urgency === 'tomorrow');
     const soon = active.filter((i) => i.urgency === 'soon');
@@ -423,15 +426,19 @@ function createRepo(db) {
       counts: {
         total: active.length,
         expired: expired.length,
+        expiredConsume: expiredConsume.length,
+        expiredBest: expiredBest.length,
         today: dueToday.length,
         tomorrow: dueTomorrow.length,
         soon: soon.length,
-        // ホームの「今日使うべき」= 期限切れ＋今日まで、「期限注意」= 明日〜注意日数以内
-        useToday: expired.length + dueToday.length,
+        // ホームの「今日使うべき」= 賞味期限切れ＋今日まで（消費期限切れは含めない）、「期限注意」= 明日〜注意日数以内
+        useToday: expiredBest.length + dueToday.length,
         caution: dueTomorrow.length + soon.length,
         byStorage,
       },
       expired,
+      expiredConsume,
+      expiredBest,
       dueToday,
       dueTomorrow,
       soon,

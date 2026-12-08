@@ -68,6 +68,7 @@ async function apiFetch(method, url, body, isRaw = false) {
   }
   let data = null;
   try { data = await res.json(); } catch { /* 空 */ }
+  if (res.status === 401 && data?.auth) { needLogin(); }
   if (!res.ok) {
     const e = new Error(data?.error || `エラーが起きました（${res.status}）`);
     Object.assign(e, { status: res.status, field: data?.field, index: data?.index });
@@ -173,7 +174,7 @@ function relLabel(item) {
   return `あと${n}日`;
 }
 function badgeText(item) {
-  if (item.urgency === 'expired') return '期限切れ';
+  if (item.urgency === 'expired') return item.expiryType === 'consume' ? '消費期限切れ' : '賞味期限切れ';
   if (item.urgency === 'soon') return `あと${item.daysLeft}日`;
   return URGENCY_LABEL[item.urgency];
 }
@@ -194,7 +195,9 @@ function fmtTime(s) {
 /** 期限の状態ごとのモンスターとひとこと */
 function monster(item) {
   switch (item.urgency) {
-    case 'expired': return { img: 'mon-red.png', cls: 'brown', tip: '期限が過ぎてるよ！においや見た目を確かめてね' };
+    case 'expired': return item.expiryType === 'consume'
+      ? { img: 'mon-red.png', cls: 'brown', tip: '消費期限が過ぎています。食べずに処分してね' }
+      : { img: 'mon-red.png', cls: 'brown', tip: '賞味期限が過ぎています。おいしく食べられる目安を過ぎたので、保存状態が分からないときは無理に食べないでね' };
     case 'today': return { img: 'mon-red.png', cls: '', tip: '今日中に使おう！' };
     case 'tomorrow': return { img: 'mon-yellow.png', cls: 'yellow', tip: item.expiryType === 'best' ? '早めに食べきろう！' : '早めに使いきろう！' };
     case 'soon': return { img: 'mon-purple.png', cls: 'purple', tip: `あと${item.daysLeft}日。献立に入れよう！` };
@@ -244,9 +247,11 @@ function renderError(e, retry = true) {
 
 // ============ ルーター ============
 
+let authInfo = { enabled: false, loggedIn: true }; // ログイン状態（合言葉が設定されているときだけ使う）
 const pages = { home: renderHome, capture: renderCapture, review: renderReview, stock: renderStock, today: renderToday, settings: renderSettings };
 
 async function route() {
+  if (authInfo.enabled && !authInfo.loggedIn) return renderLogin();
   const [name, query] = location.hash.replace(/^#\/?/, '').split('?');
   const page = pages[name] ? name : 'home';
   const params = new URLSearchParams(query || '');
@@ -317,7 +322,8 @@ async function renderHome(_p, alive) {
   if (!alive()) return;
   TODAY = s.today;
   const c = s.counts;
-  const picks = [...s.expired, ...s.dueToday, ...s.dueTomorrow, ...s.soon].slice(0, 8);
+  // 消費期限切れは「使う」候補に出さない（期限切れの欄から処分を促す）
+  const picks = [...(s.expiredBest || s.expired.filter((i) => i.expiryType !== 'consume')), ...s.dueToday, ...s.dueTomorrow, ...s.soon].slice(0, 8);
 
   const hour = new Date().getHours();
   const hello = hour < 5 ? 'こんばんは' : hour < 11 ? 'おはよう' : hour < 18 ? 'こんにちは' : 'こんばんは';
@@ -615,6 +621,7 @@ async function fillProducts() {
         r.name = p.name;
         r.nameSource = 'product';
         r.status = 'check';
+        r.confirmed = false; // 自動で名前が変わったので、もう一度確認してもらう
         r.warnings = (r.warnings || []).filter((w) => !w.startsWith('バーコードは読めました')).concat('商品名はネットの商品データベースから取得しました。必要なら短く直してください');
       }
       changed = true;
@@ -638,6 +645,7 @@ function buildReview() {
         name: c.name, barcode: c.barcode, expiryType: c.expiryType, expiryDate: c.expiryDate, storage: c.storage,
         quantity: '', location: '', status: c.status, warnings: c.warnings, nameSource: c.nameSource,
         nameEvidence: c.nameEvidence, dateEvidence: c.dateEvidence, dateSource: c.dateSource, productImage: c.productImage || '',
+        box: c.box || null, dateBox: c.dateBox || null, confirmed: false,
       });
     });
   });
@@ -681,20 +689,42 @@ async function renderReview(_p, alive) {
   drawReview();
 }
 
+/** 確認画面の1行の状態：missing（入力不足）/ check（要確認・未確認）/ confirmed（確認済み）/ auto（自動認識）/ manual（手入力） */
+function reviewWarnings(r) {
+  const past = r.expiryDate && r.expiryDate < TODAY;
+  const warns = (r.warnings || []).filter((w) => !(w.startsWith('日付が過去') && !past) && !(w.startsWith('消費期限が過ぎています') && !past) && !(w.startsWith('期限の日付が見つかりません') && r.expiryDate));
+  if (past && !warns.some((w) => w.startsWith('日付が過去') || w.startsWith('消費期限が過ぎています'))) warns.push(r.expiryType === 'consume' ? '消費期限が過ぎています。食べないでください' : '日付が過去です。正しい期限か確認してください');
+  return warns;
+}
+function reviewState(r) {
+  if (!r.name?.trim() || !r.expiryDate) return 'missing';
+  const needs = r.source === 'photo' ? (r.status !== 'auto' || reviewWarnings(r).length > 0) : (r.expiryDate < TODAY);
+  if (needs) return r.confirmed ? 'confirmed' : 'check';
+  return r.source === 'manual' ? 'manual' : 'auto';
+}
+/** 写真の中で、この商品（バーコード・名前）と期限がどこにあったかを示す */
+function reviewPhoto(r) {
+  const p = cap.photos.find((x) => x.id === r.photo);
+  if (!p?.url || !r.box) return '';
+  const bx = (b, cls, label) => b ? `<span class="rp-box ${cls}" style="left:${b.x * 100}%;top:${b.y * 100}%;width:${Math.max(b.w * 100, 3)}%;height:${Math.max(b.h * 100, 2.5)}%"><i>${label}</i></span>` : '';
+  return `<figure class="rphoto"><div class="rphoto-in"><img src="${esc(p.url)}" alt="${r.photoIndex + 1}枚目の写真">${bx(r.box, 'item', '商品')}${r.dateBox && r.dateBox !== r.box ? bx(r.dateBox, 'date', '期限') : ''}</div>
+    <figcaption>緑＝商品、オレンジ＝期限として読んだ場所。違う組み合わせなら直してください</figcaption></figure>`;
+}
+
 function drawReview(errors = {}) {
   const rows = cap.review;
   const rawPhotos = cap.photos.filter((p) => p.state === 'done' && p.raw);
   let okCount = 0;
   const list = rows.map((r, i) => {
+    const state = reviewState(r);
     const img = catalogImage(r.name);
     const chip = r.source === 'manual'
       ? '<span class="status-chip manual">手入力</span>'
-      : r.status === 'auto'
-        ? `<span class="status-chip auto">${ICON.check}自動認識</span>`
-        : `<span class="status-chip check">${ICON.warn}要確認</span>`;
+      : state === 'confirmed' ? `<span class="status-chip auto">${ICON.check}確認済み</span>`
+        : state === 'auto' ? `<span class="status-chip auto">${ICON.check}自動認識</span>`
+          : `<span class="status-chip check">${ICON.warn}要確認</span>`;
     const past = r.expiryDate && r.expiryDate < TODAY;
-    const warns = (r.warnings || []).filter((w) => !(w.startsWith('日付が過去') && !past) && !(w.startsWith('期限の日付が見つかりません') && r.expiryDate));
-    if (past && !warns.some((w) => w.startsWith('日付が過去'))) warns.push('日付が過去です。正しい期限か確認してください');
+    const warns = reviewWarnings(r);
     const err = errors[i];
     const ev = [
       r.nameEvidence && r.nameSource === 'text' ? `名前の根拠：「${r.nameEvidence}」` : r.nameEvidence,
@@ -710,13 +740,13 @@ function drawReview(errors = {}) {
     const thumb = r.productImage ? `<img src="${esc(r.productImage)}" alt="" referrerpolicy="no-referrer" onerror="this.src='/img/food-generic.png'">`
       : img ? `<img src="/img/${esc(img)}" alt="">` : '<img src="/img/food-generic.png" alt="">';
     const quick = [[3, '3日'], [7, '1週間'], [30, '1か月']].map(([d, l]) => `<button type="button" class="qchip" data-action="rev-date" data-i="${i}" data-d="${d}">${l}</button>`).join('');
-    const hard = !r.name || !r.expiryDate || !!err;
+    const hard = state === 'missing' || state === 'check' || !!err;
     if (!hard) okCount++;
     if (!hard && !revOpen.has(r.key)) {
       return `
     <button class="rsum" style="--i:${i}" data-action="rev-open" data-k="${esc(r.key)}" aria-label="${esc(r.name)}を編集">
       <span class="rcard-img tone-${r.storage}">${thumb}<span class="rok">${ICON.check}</span></span>
-      <span class="smeta"><b>${esc(r.name)}</b><small>${EXPIRY_LABEL[r.expiryType]} ${md(r.expiryDate)}・${STORAGE_LABEL[r.storage]}${short.length ? '・⚠︎' : ''}</small></span>
+      <span class="smeta"><b>${esc(r.name)}</b><small>${EXPIRY_LABEL[r.expiryType]} ${md(r.expiryDate)}・${STORAGE_LABEL[r.storage]}${state === 'confirmed' ? '・確認済み' : ''}</small></span>
       <span class="redit">${ICON.pencil}</span>
     </button>`;
     }
@@ -737,15 +767,20 @@ function drawReview(errors = {}) {
         <div class="qchips">${quick}</div>
         <div class="seg" role="group" aria-label="保存場所">${['fridge', 'freezer', 'pantry'].map((st) => `<button type="button" data-action="rev-set" data-i="${i}" data-k="storage" data-v="${st}" aria-pressed="${r.storage === st}">${STORAGE_LABEL[st]}</button>`).join('')}</div>
       </div>
+      <div class="rrow rrow-code"><label class="rcode">${ICON.barcode}<input data-k="barcode" data-i="${i}" value="${esc(r.barcode || '')}" inputmode="numeric" maxlength="20" placeholder="バーコード（無ければ空）" aria-label="バーコード"></label>${chip}</div>
       ${short.length ? `<p class="rwarn">${ICON.warn}${esc(short.join('・'))}</p>` : ''}
-      ${!hard ? `<button class="rdone" data-action="rev-open" data-k="${esc(r.key)}">${ICON.check}OK</button>` : ''}
+      ${warns.length ? `<ul class="rwarns">${warns.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}
+      ${ev ? `<p class="rev-ev">${esc(ev)}</p>` : ''}
+      ${state === 'check' || state === 'confirmed' ? reviewPhoto(r) : ''}
+      ${state === 'check' ? `<button class="rdone rconfirm" data-action="rev-confirm" data-i="${i}">${ICON.check}写真とラベルを見て確認した</button>`
+        : !hard ? `<button class="rdone" data-action="rev-open" data-k="${esc(r.key)}">${ICON.check}OK</button>` : ''}
     </article>`;
   }).join('');
 
   $main.innerHTML = `
     <div class="rv-top">
       <a class="icon-back" href="#/capture" aria-label="撮影に戻る">${ICON.back}</a>
-      <div><h1 class="page-title">確認</h1><p class="rv-sub">${rows.length - okCount ? `<b>${rows.length - okCount}品</b> 入力してね` : 'ぜんぶOK！'}</p></div>
+      <div><h1 class="page-title">確認</h1><p class="rv-sub">${rows.length - okCount ? `<b>${rows.length - okCount}品</b> 入力・確認してね` : 'ぜんぶOK！'}</p></div>
       <div class="rv-prog" style="--p:${rows.length ? (okCount / rows.length) * 100 : 0}"><span>${okCount}<small>/${rows.length}</small></span></div>
     </div>
     <datalist id="food-names">${(catalog || []).map((c) => `<option value="${esc(c.name)}">`).join('')}</datalist>
@@ -756,7 +791,8 @@ function drawReview(errors = {}) {
   $main.querySelectorAll('[data-k]').forEach((el) => {
     el.addEventListener('change', () => {
       const r = cap.review[Number(el.dataset.i)];
-      r[el.dataset.k] = el.value;
+      r[el.dataset.k] = el.dataset.k === 'barcode' ? el.value.replace(/\s/g, '') : el.value;
+      (r.edited ||= {})[el.dataset.k] = true; // 利用者が直した項目（自動の処理で上書きしない）
       revOpen.add(r.key); // 入力中のカードは勝手に閉じない
       if (el.dataset.k === 'name') {
         const f = catalog.find((c) => c.name === el.value.trim());
@@ -764,7 +800,7 @@ function drawReview(errors = {}) {
       }
       if (el.dataset.k === 'storage') r.touchedStorage = true;
       saveCap();
-      if (el.dataset.k === 'name' || el.dataset.k === 'expiryDate') {
+      if (['name', 'expiryDate', 'expiryType', 'barcode'].includes(el.dataset.k)) {
         const focusKey = document.activeElement?.dataset?.k;
         const focusI = document.activeElement?.dataset?.i;
         drawReview();
@@ -797,6 +833,12 @@ actions['rev-date'] = (el) => {
   r.expiryDate = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   saveCap(); drawReview();
 };
+actions['rev-confirm'] = (el) => {
+  const r = cap.review[Number(el.dataset.i)];
+  if (!r || reviewState(r) === 'missing') return;
+  r.confirmed = true;
+  saveCap(); drawReview();
+};
 actions['rev-remove'] = (el) => {
   cap.review.splice(Number(el.dataset.i), 1);
   saveCap();
@@ -809,11 +851,13 @@ actions['rev-submit'] = async (el) => {
   rows.forEach((r, i) => {
     if (!r.name.trim()) errors[i] = { field: 'name', message: '食材名を入力してください' };
     else if (!r.expiryDate) errors[i] = { field: 'expiryDate', message: '期限の日付を入力してください' };
+    else if (r.barcode && !/^[0-9A-Za-z-]{1,20}$/.test(r.barcode)) errors[i] = { field: 'barcode', message: 'バーコードは英数字で入力してください' };
+    else if (reviewState(r) === 'check') errors[i] = { field: 'confirm', message: '要確認です。注意の内容を見て「確認した」を押してください' };
   });
   if (Object.keys(errors).length) {
     drawReview(errors);
-    toast(`${Object.keys(errors).length}件に入力もれがあります`, true);
-    $main.querySelector('[aria-invalid="true"]')?.focus();
+    toast(`${Object.keys(errors).length}件が入力もれ・未確認です`, true);
+    ($main.querySelector('[aria-invalid="true"]') || $main.querySelector('.rconfirm'))?.focus();
     return;
   }
   const past = rows.filter((r) => r.expiryDate < TODAY).length;
@@ -1149,6 +1193,9 @@ async function renderSettings(_p, alive) {
       </div>
     </section>
 
+    ${authInfo.enabled ? `<h2 class="sgroup tgroup">アカウント</h2>
+    <section class="sgroup-card"><button class="srow-set srow-btn" data-action="logout"><span class="sico">${ICON.close}</span><span class="hmeta"><b>ログアウト</b><small>この端末のデータも消します</small></span></button></section>` : ''}
+
     <h2 class="sgroup tgroup">最近の記録</h2>
     ${hist.length ? `<ul class="sgroup-card hlist">${rows}</ul>` : '<div class="tempty"><img src="/img/mon-green.png" alt=""><p>まだ記録はありません</p></div>'}
     <div style="height:96px"></div>`;
@@ -1370,22 +1417,88 @@ actions['manual-add'] = async () => {
 };
 
 // 公開版（Vercel）でデータが一時的なときだけ表示
-api('GET', '/api/status').then((st) => {
-  if (!st.temporary) return;
-  const b = document.createElement('p');
-  b.className = 'temp-banner';
-  b.setAttribute('role', 'note');
-  b.textContent = 'お試し版：データは一時的です';
-  document.querySelector('.site-header').after(b);
-}).catch(() => {});
+function showTempBanner() {
+  api('GET', '/api/status').then((st) => {
+    if (!st.temporary || document.querySelector('.temp-banner')) return;
+    const b = document.createElement('p');
+    b.className = 'temp-banner';
+    b.setAttribute('role', 'note');
+    b.textContent = 'お試し版：データは一時的です';
+    document.querySelector('.site-header').after(b);
+  }).catch(() => {});
+}
 
-route();
+// ============ ログイン（合言葉が設定されているときだけ） ============
+/** 端末に残した利用者のデータ（表示用キャッシュ・撮影中の内容）を消す */
+function clearUserData() {
+  apiCache.clear();
+  try { localStorage.removeItem(CACHE_KEY); sessionStorage.removeItem('capture'); } catch { /* 無視 */ }
+}
+function needLogin() {
+  authInfo.loggedIn = false;
+  if (needLogin.shown) return;
+  needLogin.shown = true;
+  clearUserData();
+  renderLogin();
+}
+function renderLogin(msg = '') {
+  route.token = (route.token || 0) + 1; // 読み込み中の画面の結果を反映しない
+  document.documentElement.classList.add('need-login');
+  $main.innerHTML = `
+    <section class="login card" aria-labelledby="h-login">
+      <img src="/img/mon-green.png" alt="" width="120" class="login-mon">
+      <h1 id="h-login" class="page-title">合言葉を入れてね</h1>
+      <p class="login-sub">この冷蔵庫のデータは、合言葉を知っている人だけが見られます。</p>
+      <form id="login-form" class="login-form">
+        <input type="password" name="password" autocomplete="current-password" required maxlength="200" aria-label="合言葉" placeholder="合言葉">
+        <p class="login-err" role="alert">${esc(msg)}</p>
+        <button class="cap-main" type="submit">${ICON.check}はじめる</button>
+      </form>
+    </section>`;
+  const f = document.getElementById('login-form');
+  f.password.focus();
+  f.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = f.querySelector('button');
+    btn.disabled = true;
+    try {
+      await apiFetch('POST', '/api/login', { password: f.password.value });
+      authInfo.loggedIn = true;
+      needLogin.shown = false;
+      document.documentElement.classList.remove('need-login');
+      startApp();
+    } catch (err) {
+      btn.disabled = false;
+      f.querySelector('.login-err').textContent = err.message;
+      f.password.select();
+    }
+  });
+}
+actions.logout = async () => {
+  if (!(await confirmBox('ログアウトしますか？', 'この端末に残っている表示用のデータと、撮影中の内容も消えます（登録済みの食材は消えません）。', 'ログアウト'))) return;
+  try { await apiFetch('POST', '/api/logout', {}); } catch { /* 通信できなくても端末側は消す */ }
+  clearUserData();
+  location.hash = '#/home';
+  location.reload();
+};
 
-// 最初の画面が出たら、ほかのタブのデータも裏で取っておく（初めて開くタブもすぐ出る）
-(window.requestIdleCallback || setTimeout)(() => {
-  const urls = ['/api/summary', ...stockUrls(), '/api/history?limit=20', '/api/catalog'];
-  for (const u of urls) if (!apiCache.has(u)) api('GET', u).catch(() => {});
-}, { timeout: 2000 });
+function startApp() {
+  showTempBanner();
+  route();
+  // 最初の画面が出たら、ほかのタブのデータも裏で取っておく（初めて開くタブもすぐ出る）
+  (window.requestIdleCallback || setTimeout)(() => {
+    const urls = ['/api/summary', ...stockUrls(), '/api/history?limit=20', '/api/catalog'];
+    for (const u of urls) if (!apiCache.has(u)) api('GET', u).catch(() => {});
+  }, { timeout: 2000 });
+}
+
+(async () => {
+  try {
+    authInfo = await apiFetch('GET', '/api/auth');
+  } catch { /* 古いサーバーや圏外のときは従来どおり */ }
+  if (authInfo.enabled && !authInfo.loggedIn) needLogin();
+  else startApp();
+})();
 
 // 画面の部品を端末に保存して、次から速く開く（Service Worker）
 if ('serviceWorker' in navigator && location.protocol === 'https:') {

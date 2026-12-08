@@ -8,6 +8,7 @@ const { buildCandidates } = require('./recognize');
 const { recommend } = require('./recipes');
 const { FOODS } = require('./foods');
 const dates = require('./dates');
+const { createAuth } = require('./auth');
 
 const ROOT = path.join(__dirname, '..');
 const PUBLIC = path.join(ROOT, 'public');
@@ -20,7 +21,7 @@ const MIME = {
   '.mjs': 'text/javascript; charset=utf-8', '.wasm': 'application/wasm',
 };
 
-async function createApp({ dbPath, dataDir, dbUrl, dbAuthToken }) {
+async function createApp({ dbPath, dataDir, dbUrl, dbAuthToken, auth = createAuth() }) {
   const db = await openDb(dbUrl ? { url: dbUrl, authToken: dbAuthToken } : { path: dbPath });
   const repo = createRepo(db);
   const uploadDir = path.join(dataDir, 'uploads');
@@ -32,8 +33,8 @@ async function createApp({ dbPath, dataDir, dbUrl, dbAuthToken }) {
     if (Date.now() - fs.statSync(p).mtimeMs > 86400000 && !(await repo.photoInUse(f))) fs.rmSync(p, { force: true });
   }
 
-  const send = (res, status, body) => {
-    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  const send = (res, status, body, headers = {}) => {
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers });
     res.end(JSON.stringify(body));
   };
 
@@ -183,6 +184,19 @@ async function createApp({ dbPath, dataDir, dbUrl, dbAuthToken }) {
     const pathname = decodeURIComponent(url.pathname);
     try {
       if (pathname.startsWith('/api/')) {
+        // ---- ログイン（APP_PASSWORD が設定されているときだけ有効） ----
+        if (req.method !== 'GET' && req.method !== 'HEAD' && !auth.sameOrigin(req)) return send(res, 403, { error: 'このページからの操作ではないため受け付けませんでした。アプリを開き直してください' });
+        if (pathname === '/api/auth' && req.method === 'GET') return send(res, 200, { enabled: auth.enabled, loggedIn: auth.loggedIn(req) });
+        if (pathname === '/api/login' && req.method === 'POST') {
+          const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+          if (auth.tooMany(ip)) return send(res, 429, { error: '何度も間違えたので、10分ほど待ってからもう一度試してください' });
+          const cookie = auth.login((await readJson(req)).password);
+          if (!cookie) { auth.failed(ip); return send(res, 401, { error: '合言葉が違います' }); }
+          auth.succeeded(ip);
+          return send(res, 200, { loggedIn: true }, { 'Set-Cookie': cookie });
+        }
+        if (pathname === '/api/logout' && req.method === 'POST') return send(res, 200, { loggedIn: false }, { 'Set-Cookie': auth.logoutCookie() });
+        if (!auth.loggedIn(req)) return send(res, 401, { error: 'ログインしてください', auth: true });
         const pathMatched = routes.filter(([, re]) => re.test(pathname));
         const route = pathMatched.find(([m]) => m === req.method);
         if (!route) return send(res, pathMatched.length ? 405 : 404, { error: pathMatched.length ? '許可されていない操作です' : 'APIが見つかりません' });
@@ -190,6 +204,7 @@ async function createApp({ dbPath, dataDir, dbUrl, dbAuthToken }) {
         return send(res, route[3] || 200, result);
       }
       if (pathname.startsWith('/uploads/')) {
+        if (!auth.loggedIn(req)) return send(res, 401, { error: 'ログインしてください', auth: true });
         if (serveStatic(res, pathname.slice('/uploads/'.length), uploadDir)) return;
         return send(res, 404, { error: '画像が見つかりません' });
       }
