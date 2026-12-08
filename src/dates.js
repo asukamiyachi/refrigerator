@@ -39,10 +39,10 @@ function diffDays(a, b) {
   return Math.round((new Date(y2, m2 - 1, d2, 12) - new Date(y1, m1 - 1, d1, 12)) / 86400000);
 }
 
-/** 現在時刻（ローカル）を 'YYYY-MM-DD HH:MM:SS' で */
+/** 現在時刻（ローカル）を 'YYYY-MM-DD HH:MM:SS' で。APP_TODAY があれば日付はそれに合わせる */
 function nowString() {
   const d = new Date();
-  return `${toDateString(d)} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  return `${today()} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
 module.exports = { toDateString, today, isValidDate, addDays, diffDays, nowString };
