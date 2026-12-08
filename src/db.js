@@ -363,7 +363,6 @@ function createRepo(db) {
   const runGuarded = async (stmts) => {
     try { return await db.batch(stmts); } catch (e) {
       if (/CHECK constraint failed/i.test(String(e.message)) && /op_guard|ok = 1/i.test(String(e.message))) throw CONFLICT();
-      if (/CHECK constraint failed/i.test(String(e.message))) throw CONFLICT();
       throw e;
     }
   };
@@ -458,6 +457,7 @@ function createRepo(db) {
       params.push(q.storage);
     }
     if (q.q) {
+      if (typeof q.q !== 'string' || q.q.length > 40) throw new ValidationError('検索語は40文字以内にしてください');
       where.push("name LIKE ? ESCAPE '\\'");
       params.push('%' + String(q.q).trim().replace(/[\\%_]/g, (c) => '\\' + c) + '%');
     }

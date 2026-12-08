@@ -1,7 +1,7 @@
 // もんすたーれいぞうこ Service Worker
 // 画面の部品（HTML・CSS・JS・画像・フォント・読み取りライブラリ）を端末に保存して、2回目以降すぐ開けるようにする。
 // データ（/api）は Service Worker では保存しない（利用者のデータを残さないため。表示用の保存は app.js が localStorage で行い、ログアウトで消す）。
-const VERSION = 'v9';
+const VERSION = 'v10';
 const SHELL = `shell-${VERSION}`;
 const ASSETS = `assets-${VERSION}`;
 const PRECACHE = ['/', '/app.js', '/recognizer.js', '/scan-worker.js', '/ocr-worker.js', '/paddle-ocr.js', '/style.css', '/fonts/fonts.css', '/img/logo.png', '/img/mon-green.png'];

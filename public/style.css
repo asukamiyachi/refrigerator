@@ -1329,3 +1329,4 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 .rconfirm { background: #f6a33b !important; color: #fff !important; }
 html.need-login .tabbar { display: none; }
 .src-note { display: flex; gap: 6px; align-items: flex-start; margin: 4px 0 8px; }
+.rrestore { display: block; margin: 8px auto 0; }
