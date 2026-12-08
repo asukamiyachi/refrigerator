@@ -392,8 +392,14 @@ function createRepo(db) {
   const summary = async () => {
     const t = dates.today();
     const tomorrow = dates.addDays(t, 1);
-    const settings = await getSettings();
-    const active = await listItems({ status: 'active' });
+    const weekStart = dates.addDays(t, -6);
+    // Turso は1往復が遅いので、独立した問い合わせはまとめて並列に投げる
+    const [settings, active, usedRows, week] = await Promise.all([
+      getSettings(),
+      listItems({ status: 'active' }),
+      db.all("SELECT * FROM items WHERE status='used' AND substr(finished_at,1,10)=? AND expiry_date <= ? ORDER BY finished_at", t, tomorrow),
+      db.all("SELECT status, COUNT(*) AS n FROM items WHERE status IN ('used','discarded') AND substr(finished_at,1,10) BETWEEN ? AND ? GROUP BY status", weekStart, t),
+    ]);
     const byStorage = { fridge: 0, freezer: 0, pantry: 0 };
     for (const it of active) byStorage[it.storage]++;
 
@@ -404,17 +410,10 @@ function createRepo(db) {
 
     // 今日の使い切りミッション：
     //   期限が明日までの在庫 ＋ 今日「使い切り」にした（期限が明日までだった）食材
-    const usedToday = await mapRows(
-      await db.all("SELECT * FROM items WHERE status='used' AND substr(finished_at,1,10)=? AND expiry_date <= ? ORDER BY finished_at", t, tomorrow)
-    );
+    const usedToday = await mapRows(usedRows);
     const missionTargets = [...dueToday, ...dueTomorrow];
     const mission = { items: [...missionTargets, ...usedToday], done: usedToday.length, total: missionTargets.length + usedToday.length };
 
-    // 今週（今日を含む7日間）に使い切り・廃棄した数
-    const weekStart = dates.addDays(t, -6);
-    const week = await db.all(
-      "SELECT status, COUNT(*) AS n FROM items WHERE status IN ('used','discarded') AND substr(finished_at,1,10) BETWEEN ? AND ? GROUP BY status", weekStart, t
-    );
     const used = Number(week.find((r) => r.status === 'used')?.n ?? 0);
     const discarded = Number(week.find((r) => r.status === 'discarded')?.n ?? 0);
 
