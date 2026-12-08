@@ -7,20 +7,32 @@
   const MEAN = [0.485, 0.456, 0.406];
   const STD = [0.229, 0.224, 0.225];
   let det, rec, dict, loadMs = null;
+  let loading = null; // 読み込み中の Promise（先読みと読み取りが同時に始まっても、モデルは1回だけ読む）
 
-  async function load() {
-    if (det) return loadMs;
-    const t0 = performance.now();
-    ort.env.wasm.wasmPaths = BASE + 'ort/';
-    ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;
-    const opt = { executionProviders: ['wasm'], graphOptimizationLevel: 'all' };
-    [det, rec, dict] = await Promise.all([
-      ort.InferenceSession.create(BASE + 'det.onnx', opt),
-      ort.InferenceSession.create(BASE + 'rec.onnx', opt),
-      fetch(BASE + 'dict.json').then((r) => r.json()),
-    ]);
-    loadMs = Math.round(performance.now() - t0);
-    return loadMs;
+  function load() {
+    if (det) return Promise.resolve(loadMs);
+    if (loading) return loading;
+    loading = (async () => {
+      const t0 = performance.now();
+      ort.env.wasm.wasmPaths = BASE + 'ort/';
+      ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;
+      const opt = { executionProviders: ['wasm'], graphOptimizationLevel: 'all' };
+      const made = [];
+      const make = (f) => ort.InferenceSession.create(BASE + f, opt).then((s) => { made.push(s); return s; });
+      try {
+        const [d, r, k] = await Promise.all([make('det.onnx'), make('rec.onnx'), fetch(BASE + 'dict.json').then((x) => { if (!x.ok) throw new Error('dict ' + x.status); return x.json(); })]);
+        [det, rec, dict] = [d, r, k];
+      } catch (e) {
+        // 途中まで作ったセッションを解放してから失敗を返す（次の呼び出しでやり直せる）
+        for (const s of made) { try { await s.release(); } catch { /* 無視 */ } }
+        throw e;
+      } finally {
+        loading = null;
+      }
+      loadMs = Math.round(performance.now() - t0);
+      return loadMs;
+    })();
+    return loading;
   }
 
   // 画像 → det 入力（長辺 maxSide、32の倍数、BGR、平均・分散で正規化）

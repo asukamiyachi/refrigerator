@@ -53,13 +53,19 @@ async function createApp({ dbPath, dataDir, dbUrl, dbAuthToken, auth = createAut
       req.on('error', reject);
     });
 
+  /** 本文（JSON のオブジェクト）を読む。Content-Type・形・大きさを確かめる */
   const readJson = async (req) => {
+    const type = String(req.headers['content-type'] || '');
+    if (!/^application\/json\b/i.test(type)) throw Object.assign(new ValidationError('Content-Type は application/json にしてください'), { status: 415 });
     const buf = await readBody(req, 1024 * 1024);
+    let v;
     try {
-      return JSON.parse(buf.toString('utf8') || '{}');
+      v = JSON.parse(buf.toString('utf8') || '{}');
     } catch {
       throw new ValidationError('JSONの形式が正しくありません');
     }
+    if (!v || typeof v !== 'object' || Array.isArray(v)) throw new ValidationError('データの形式が正しくありません');
+    return v;
   };
 
   const uploadPath = (id) => {
@@ -172,16 +178,23 @@ async function createApp({ dbPath, dataDir, dbUrl, dbAuthToken, auth = createAut
   };
 
   const serveStatic = (res, file, base) => {
-    const p = path.normalize(path.join(base, file));
-    if (!p.startsWith(base) || !fs.existsSync(p) || fs.statSync(p).isDirectory()) return false;
+    const p = path.resolve(base, '.' + path.sep + file);
+    // 配信するフォルダの外（../ や、名前が似た隣のフォルダ）と、隠しファイル（.env など）は出さない
+    if (!p.startsWith(base + path.sep) || p.split(path.sep).some((seg) => seg.startsWith('.')) || !fs.existsSync(p) || !fs.statSync(p).isFile()) return false;
     res.writeHead(200, { 'Content-Type': MIME[path.extname(p)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
     fs.createReadStream(p).pipe(res);
     return true;
   };
 
   const handler = async (req, res) => {
-    const url = new URL(req.url, 'http://localhost');
-    const pathname = decodeURIComponent(url.pathname);
+    let url, pathname;
+    try {
+      url = new URL(req.url, 'http://localhost');
+      pathname = decodeURIComponent(url.pathname);
+      if (pathname.includes('\0')) throw new Error('nul');
+    } catch {
+      return send(res, 400, { error: 'URLの形式が正しくありません' });
+    }
     try {
       if (pathname.startsWith('/api/')) {
         // ---- ログイン（APP_PASSWORD が設定されているときだけ有効） ----
@@ -222,7 +235,8 @@ async function createApp({ dbPath, dataDir, dbUrl, dbAuthToken, auth = createAut
     } catch (e) {
       const status = e.status || 500;
       if (status >= 500) console.error(e);
-      send(res, status, { error: status >= 500 && !e.message ? 'サーバーでエラーが起きました' : e.message, field: e.field, index: e.index });
+      // 500 番台は中身（DBのエラー文・パス等）を返さない
+      send(res, status, status >= 500 ? { error: 'サーバーでエラーが起きました。少し待ってからもう一度試してください' } : { error: e.message, field: e.field, index: e.index });
     }
   };
 

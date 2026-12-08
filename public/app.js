@@ -14,40 +14,86 @@ function esc(v) {
 
 /** API呼び出し。失敗したら message 付きの Error を投げる */
 // GET の結果を覚えておき、タブ移動ではまずそれで即表示 → 裏で最新を取り直す（stale-while-revalidate）
-// 端末にも保存して、アプリを開き直した直後も前回の内容ですぐ表示する
-const CACHE_KEY = 'apiCache.v1';
-const apiCache = new Map();
+// 端末（localStorage）にも保存して、アプリを開き直した直後も前回の内容ですぐ表示する。
+// ・保存するのは表示用のデータだけ（ログアウト・401 で消す。Service Worker には API の応答を保存しない）
+// ・日付が変わったら全部捨てる（「今日まで」などの判定が古くなるため）。24時間より古いものも使わない
+// ・書き込みの最中や後に返ってきた古い GET の結果は保存しない（世代番号で判定）
+// ・ほかのタブで書き込んだら、このタブの保存分も捨てる（storage イベント）
+const CACHE_KEY = 'apiCache.v2';
+const CACHE_TTL = 24 * 3600 * 1000;
+const CACHE_MAX = 40;
+const localDay = () => { const d = new Date(); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`; };
+const apiCache = new Map(); // url → { data, at, pending }
+let apiGen = 0; // 書き込みのたびに増える
+let writing = 0; // 進行中の書き込みの数
 try {
-  for (const [u, data] of JSON.parse(localStorage.getItem(CACHE_KEY) || '[]')) apiCache.set(u, { data, pending: null });
+  localStorage.removeItem('apiCache.v1'); // 旧形式
+  const saved = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null');
+  if (saved && saved.day === localDay()) {
+    for (const [u, data, at] of saved.list || []) if (Date.now() - at < CACHE_TTL) apiCache.set(u, { data, at, pending: null });
+  }
 } catch { /* 壊れていたら使わない */ }
 function saveApiCache() {
   clearTimeout(saveApiCache.t);
   saveApiCache.t = setTimeout(() => {
     try {
-      const list = [...apiCache].filter(([u]) => !u.startsWith('/api/products/')).map(([u, h]) => [u, h.data]);
-      localStorage.setItem(CACHE_KEY, JSON.stringify(list));
-    } catch { /* 容量不足などは無視 */ }
+      const list = [...apiCache].filter(([u]) => !u.startsWith('/api/products/')).sort((a, b) => b[1].at - a[1].at).slice(0, CACHE_MAX).map(([u, h]) => [u, h.data, h.at]);
+      const json = JSON.stringify({ day: localDay(), list });
+      if (json.length > 1.5e6) return localStorage.removeItem(CACHE_KEY); // 大きすぎるものは保存しない
+      localStorage.setItem(CACHE_KEY, json);
+    } catch { try { localStorage.removeItem(CACHE_KEY); } catch { /* 無視 */ } }
   }, 300);
 }
+function dropApiCache() { apiCache.clear(); saveApiCache(); }
+// 日付が変わった・ほかのタブで書き込まれた
+let cacheDay = localDay();
+function checkDay() { if (cacheDay !== localDay()) { cacheDay = localDay(); dropApiCache(); return true; } return false; }
+addEventListener('storage', (e) => { if (e.key === 'apiCache.bump') { apiGen++; apiCache.clear(); api.onStale?.(); } });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && checkDay()) api.onStale?.(); });
+
+// 在庫を変えない POST（候補づくり・ログイン）では保存分を捨てない
+const READ_ONLY_POST = /^\/api\/(barcodes\/candidates|login|logout)$/;
+
 async function api(method, url, body, isRaw = false, headers = {}) {
-  if (method === 'GET' && apiCache.has(url) && !api.fresh) {
+  checkDay();
+  if (method === 'GET') {
     const hit = apiCache.get(url);
-    if (!hit.pending) {
-      hit.pending = apiFetch(method, url).then((d) => {
-        hit.pending = null;
-        const changed = JSON.stringify(d) !== JSON.stringify(hit.data);
-        hit.data = d;
-        saveApiCache();
-        if (changed) api.onStale?.();
-      }).catch(() => { hit.pending = null; });
+    if (hit && !api.fresh && Date.now() - hit.at < CACHE_TTL) {
+      if (!hit.pending) {
+        const gen = apiGen;
+        hit.pending = apiFetch(method, url).then((d) => {
+          hit.pending = null;
+          if (gen !== apiGen || writing) return; // 取り直しの間に書き込みがあった → この結果は古いかもしれない
+          const changed = JSON.stringify(d) !== JSON.stringify(hit.data);
+          Object.assign(hit, { data: d, at: Date.now(), failed: false });
+          saveApiCache();
+          if (changed) api.onStale?.();
+        }).catch((e) => {
+          hit.pending = null;
+          if (e.offline && !hit.failed) { hit.failed = true; api.onOffline?.(hit.at); }
+        });
+      }
+      return hit.data;
     }
-    return hit.data;
+    const gen = apiGen;
+    const data = await apiFetch(method, url, body, isRaw, headers);
+    if (gen === apiGen && !writing) { apiCache.set(url, { data, at: Date.now(), pending: null }); saveApiCache(); }
+    return data;
   }
-  if (method !== 'GET') { apiCache.clear(); saveApiCache(); }
-  const data = await apiFetch(method, url, body, isRaw, headers);
-  if (method === 'GET') { apiCache.set(url, { data, pending: null }); saveApiCache(); }
-  return data;
+  if (READ_ONLY_POST.test(url)) return apiFetch(method, url, body, isRaw, headers);
+  // 書き込み：前後で世代を進めて、途中で返ってきた GET を保存させない
+  writing++; apiGen++; dropApiCache();
+  try {
+    return await apiFetch(method, url, body, isRaw, headers);
+  } finally {
+    writing--; apiGen++; dropApiCache();
+    try { localStorage.setItem('apiCache.bump', String(Date.now())); } catch { /* 無視 */ }
+  }
 }
+api.onOffline = (at) => {
+  const t = new Date(at);
+  toast(`通信できないため、${t.getHours()}:${String(t.getMinutes()).padStart(2, '0')} 時点の内容を表示しています`, true);
+};
 
 async function apiFetch(method, url, body, isRaw = false, headers = {}) {
   const opt = { method, headers: { ...headers } };
@@ -64,7 +110,7 @@ async function apiFetch(method, url, body, isRaw = false, headers = {}) {
   try {
     res = await fetch(url, opt);
   } catch {
-    throw new Error('サーバーにつながりません。サーバーが起動しているか確認してください');
+    throw Object.assign(new Error('サーバーにつながりません。通信できる場所でもう一度試してください'), { offline: true });
   }
   let data = null;
   try { data = await res.json(); } catch { /* 空 */ }
@@ -369,9 +415,23 @@ async function renderHome(_p, alive) {
 
 // 選んだ写真と認識結果は、画面を更新しても消えないように sessionStorage に保存
 const cap = JSON.parse(sessionStorage.getItem('capture') || 'null') || { photos: [], current: 0, review: null };
+function saveCapQuiet() { try { saveCap(); } catch { /* 知らせ済み */ } }
 function saveCap() {
-  sessionStorage.setItem('capture', JSON.stringify(cap));
+  try {
+    sessionStorage.setItem('capture', JSON.stringify(cap));
+  } catch (e) {
+    // 容量不足：画面の内容は残したまま、保存できなかったことだけ知らせる
+    if (!saveCap.warned) { saveCap.warned = true; toast('写真が多くて一時保存できません。画面を閉じると消えるので、先に登録するか写真を減らしてね', true); }
+    throw e;
+  }
 }
+// 再読み込みで「読み取り中」「準備中」のまま止まらないようにする（読み取りの続きは、写真が残っていれば押し直せる）
+for (const p of cap.photos) {
+  if (p.state === 'recognizing') p.state = p.url ? 'ready' : 'error';
+  if (p.state === 'uploading') p.state = 'error', p.error = '写真の準備中に画面が閉じられました。もう一度選んでください';
+}
+cap.removed ||= [];
+cap.session ||= 1;
 let engine = null;
 
 async function renderCapture(_p, alive) {
@@ -536,7 +596,7 @@ async function addFiles(files) {
       cap.photos.splice(cap.photos.indexOf(p), 1);
       toast(`${f.name}：${e.message}`, true);
     }
-    try { saveCap(); } catch { toast('写真が多すぎます。いくつか消してください', true); }
+    saveCapQuiet();
     if (location.hash.startsWith('#/capture')) drawCapture();
   }
   if (imgs.length && cap.photos.some((p) => p.state === 'ready')) actions['cap-recognize']({ auto: true });
@@ -544,24 +604,28 @@ async function addFiles(files) {
 
 actions['cap-pick'] = () => document.getElementById('file-input').click();
 actions['cap-shoot'] = () => document.getElementById('cam-input').click();
-actions['cap-select'] = (el) => { cap.current = Number(el.dataset.i); saveCap(); drawCapture(); };
+actions['cap-select'] = (el) => { cap.current = Number(el.dataset.i); saveCapQuiet(); drawCapture(); };
 actions['cap-remove'] = async (el) => {
   const i = Number(el.dataset.i);
   const p = cap.photos[i];
   if (!p) return;
+  if (p.state === 'recognizing' && recognizeCtl) recognizeCtl.abort();
   localFiles.delete(p.id);
   cap.photos.splice(i, 1);
   if (cap.review) cap.review = cap.review.filter((r) => r.photo !== p.id || r.source === 'manual');
-  saveCap();
+  saveCapQuiet();
   drawCapture();
   toast('写真を削除しました');
 };
 actions['cap-clear'] = async () => {
   if (!(await confirmBox('選んだ写真をすべて削除しますか？', '認識結果の確認中の内容も消えます（登録済みの食材は消えません）。', '全部消す'))) return;
+  if (recognizeCtl) recognizeCtl.abort();
+  cap.session++;
   localFiles.clear();
   cap.photos = [];
   cap.review = null;
-  saveCap();
+  cap.removed = [];
+  saveCapQuiet();
   drawCapture();
 };
 
@@ -572,6 +636,7 @@ actions['cap-recognize'] = async (opt = {}) => {
   const list = targets.length ? targets : cap.photos.filter((p) => p.id); // 全部済みなら読み直し
   for (const p of list) { p.state = 'recognizing'; p.step = 'wait'; }
   const ctl = recognizeCtl = new AbortController();
+  const session = cap.session;
   drawCapture();
   // 進み具合の表示を更新（読み取り中は画面を作り直さず、文字だけ書き換える）
   const tick = setInterval(() => {
@@ -584,19 +649,21 @@ actions['cap-recognize'] = async (opt = {}) => {
       if (ctl.signal.aborted) { p.state = 'ready'; continue; }
       try {
         const r = await recognizeLocal(p, ctl.signal);
+        if (session !== cap.session || !cap.photos.includes(p)) continue; // 読み取り中に消された写真・クリアされた後の結果は使わない
         Object.assign(p, { state: 'done', candidates: r.candidates, raw: r.raw, error: null });
       } catch (e) {
         if (e.name === 'Cancelled') p.state = 'ready';
         else Object.assign(p, { state: 'error', error: `読み取りに失敗しました：${e.message}`, candidates: [] });
       }
-      saveCap();
+      saveCapQuiet();
       if (location.hash.startsWith('#/capture')) drawCapture();
     }
   } finally {
     clearInterval(tick);
     recognizeCtl = null;
   }
-  if (ctl.signal.aborted) { for (const p of list) if (p.state === 'recognizing') p.state = 'ready'; saveCap(); if (location.hash.startsWith('#/capture')) drawCapture(); toast('読み取りを中止しました'); return; }
+  if (session !== cap.session) return;
+  if (ctl.signal.aborted) { for (const p of list) if (p.state === 'recognizing') p.state = 'ready'; saveCapQuiet(); if (location.hash.startsWith('#/capture')) drawCapture(); toast('読み取りを中止しました'); return; }
   // 読み取り中に追加された写真があれば、続けて読む
   if (cap.photos.some((p) => p.state === 'ready')) return actions['cap-recognize']({ auto });
   buildReview();
@@ -622,7 +689,7 @@ async function fillProducts() {
     if (!p?.found) return;
     for (const r of (cap.review || []).filter((x) => x.barcode === code)) {
       r.productImage ||= p.imageUrl || '';
-      if (!r.name && p.name) {
+      if (!r.name && p.name && !r.edited?.name) {
         r.name = p.name;
         r.nameSource = 'product';
         r.status = 'check';
@@ -633,25 +700,51 @@ async function fillProducts() {
     }
   }));
   if (!changed) return;
-  saveCap();
+  saveCapQuiet();
   // 入力中に画面を作り直すと文字が消えるので、入力中でなければ反映する
   if (location.hash.startsWith('#/review') && !document.activeElement?.matches('input, select, textarea')) drawReview();
 }
 actions['cap-cancel'] = () => { if (recognizeCtl) recognizeCtl.abort(); };
 
-/** 認識結果 → 確認用リスト（手入力の行は残す） */
+/** 認識結果 → 確認用リスト。
+ * - 手入力の行は残す
+ * - 写真の行は「写真ID＋バーコード（無ければ名前）＋写真上の位置」で同じ候補とみなし、利用者が直した項目・確認済みを引き継ぐ
+ * - 利用者が外した候補は、写真を追加・読み直しても戻さない（「外した候補を戻す」で明示的に戻せる）
+ */
+function candKey(p, c) {
+  const b = c.box || {};
+  return `${p.id}:${c.barcode || c.name || '?'}:${Math.round((b.x || 0) * 40)}:${Math.round((b.y || 0) * 40)}`;
+}
 function buildReview() {
+  const prev = new Map((cap.review || []).filter((r) => r.source === 'photo').map((r) => [r.key, r]));
   const manual = (cap.review || []).filter((r) => r.source === 'manual');
+  const removed = new Set(cap.removed || []);
   const fromPhotos = [];
+  const seen = new Set();
   cap.photos.forEach((p, pi) => {
-    (p.candidates || []).forEach((c, ci) => {
-      fromPhotos.push({
-        key: `${p.id}-${ci}`, source: 'photo', photo: p.id, photoUrl: p.url, photoIndex: pi,
+    (p.candidates || []).forEach((c) => {
+      let key = candKey(p, c);
+      while (seen.has(key)) key += '+'; // 同じ位置に同じ商品が2つ（まれ）
+      seen.add(key);
+      if (removed.has(key)) return;
+      const row = {
+        key, source: 'photo', photo: p.id, photoIndex: pi,
         name: c.name, barcode: c.barcode, expiryType: c.expiryType, expiryDate: c.expiryDate, storage: c.storage,
         quantity: '', location: '', status: c.status, warnings: c.warnings, nameSource: c.nameSource,
         nameEvidence: c.nameEvidence, dateEvidence: c.dateEvidence, dateSource: c.dateSource, productImage: c.productImage || '',
         box: c.box || null, dateBox: c.dateBox || null, confirmed: false,
-      });
+      };
+      const old = prev.get(key);
+      if (old) {
+        // 利用者が直した項目はそのまま。読み取り結果が前と同じなら確認済みも引き継ぐ
+        for (const k of Object.keys(old.edited || {})) row[k] = old[k];
+        for (const k of ['quantity', 'location', 'touchedStorage', 'dateOrigin', 'edited']) if (old[k] !== undefined) row[k] = old[k];
+        const same = old.status === row.status && JSON.stringify(old.warnings) === JSON.stringify(row.warnings);
+        if (old.confirmed && same) row.confirmed = true;
+        if (old.productImage && !row.productImage) row.productImage = old.productImage;
+        if (!row.name && old.name && old.nameSource === 'product') Object.assign(row, { name: old.name, nameSource: 'product', status: 'check' });
+      }
+      fromPhotos.push(row);
     });
   });
   // 別の写真に同じ商品（同じJANと同じ期限、またはJANが無く同じ名前と期限）があれば、同じ物を2回撮った可能性があるので要確認にする
@@ -662,11 +755,12 @@ function buildReview() {
     const same = fromPhotos.find((o, j) => j < i && o.photo !== r.photo && (o.barcode || (o.name ? `name:${o.name}` : '')) === id && o.expiryDate === r.expiryDate);
     if (same) {
       r.status = 'check';
-      r.warnings = [...(r.warnings || []), `${same.photoIndex + 1}枚目の写真にも同じ商品・同じ期限があります。同じ物なら片方を外してください`];
+      const w = `${same.photoIndex + 1}枚目の写真にも同じ商品・同じ期限があります。同じ物なら片方を外してください`;
+      if (!(r.warnings || []).includes(w)) r.warnings = [...(r.warnings || []), w];
     }
   });
   cap.review = [...fromPhotos, ...manual];
-  saveCap();
+  saveCapQuiet();
 }
 actions['cap-review'] = () => {
   if (!cap.review) buildReview();
@@ -797,6 +891,7 @@ function drawReview(errors = {}) {
     <datalist id="food-names">${(catalog || []).map((c) => `<option value="${esc(c.name)}">`).join('')}</datalist>
     ${rows.length ? `<div class="rlist">${list}</div>` : `<div class="card empty"><img src="/img/mon-yellow.png" alt=""><p>確認する食材がありません。<br>写真を読み取るか、手入力で追加してください。</p></div>`}
     <button class="radd" data-action="rev-add">＋ 手で追加</button>
+    ${cap.removed?.length ? `<button class="text-btn rrestore" data-action="rev-restore">外した候補（${cap.removed.length}件）を戻す</button>` : ''}
     ${rows.length ? `<div class="rv-bar"><button class="cap-main ${okCount === rows.length ? '' : 'wait'}" data-action="rev-submit">${ICON.check}${rows.length}品を登録</button></div>` : ''}`;
 
   $main.querySelectorAll('[data-k]').forEach((el) => {
@@ -811,7 +906,7 @@ function drawReview(errors = {}) {
         if (f && r.source === 'manual' && !r.touchedStorage) r.storage = f.storage;
       }
       if (el.dataset.k === 'storage') r.touchedStorage = true;
-      saveCap();
+      saveCapQuiet();
       if (['name', 'expiryDate', 'expiryType', 'barcode'].includes(el.dataset.k)) {
         const focusKey = document.activeElement?.dataset?.k;
         const focusI = document.activeElement?.dataset?.i;
@@ -825,7 +920,7 @@ function drawReview(errors = {}) {
 actions['rev-add'] = () => {
   cap.review = cap.review || [];
   cap.review.push({ key: 'm' + Date.now(), source: 'manual', name: '', barcode: '', expiryType: 'best', expiryDate: '', storage: 'fridge', quantity: '', location: '', status: 'manual', warnings: [] });
-  saveCap();
+  saveCapQuiet();
   drawReview();
   const inputs = $main.querySelectorAll('input.rname');
   inputs[inputs.length - 1]?.focus();
@@ -836,7 +931,7 @@ actions['rev-set'] = (el) => {
   const r = cap.review[Number(el.dataset.i)];
   r[el.dataset.k] = el.dataset.v;
   if (el.dataset.k === 'storage') r.touchedStorage = true;
-  saveCap(); drawReview();
+  saveCapQuiet(); drawReview();
 };
 actions['rev-date'] = (el) => {
   const r = cap.review[Number(el.dataset.i)];
@@ -844,17 +939,19 @@ actions['rev-date'] = (el) => {
   const d = new Date(TODAY + 'T00:00:00'); d.setDate(d.getDate() + Number(el.dataset.d));
   r.expiryDate = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   r.dateOrigin = 'target'; // 印字ではなく「使い切りの目安」
-  saveCap(); drawReview();
+  saveCapQuiet(); drawReview();
 };
+actions['rev-restore'] = () => { cap.removed = []; buildReview(); drawReview(); };
 actions['rev-confirm'] = (el) => {
   const r = cap.review[Number(el.dataset.i)];
   if (!r || reviewState(r) === 'missing') return;
   r.confirmed = true;
-  saveCap(); drawReview();
+  saveCapQuiet(); drawReview();
 };
 actions['rev-remove'] = (el) => {
-  cap.review.splice(Number(el.dataset.i), 1);
-  saveCap();
+  const [r] = cap.review.splice(Number(el.dataset.i), 1);
+  if (r?.source === 'photo') cap.removed = [...new Set([...(cap.removed || []), r.key])];
+  saveCapQuiet();
   drawReview();
 };
 actions['rev-submit'] = async (el) => {
@@ -886,12 +983,15 @@ actions['rev-submit'] = async (el) => {
     }));
     // 通信が切れて再送しても二重登録しないよう、同じ確認内容には同じ操作番号を使う（内容を変えたら新しい番号）
     const sig = JSON.stringify(items);
-    if (cap.submitSig !== sig) { cap.submitSig = sig; cap.submitKey = newOpKey(); saveCap(); }
+    if (cap.submitSig !== sig) { cap.submitSig = sig; cap.submitKey = newOpKey(); saveCapQuiet(); }
     const created = await api('POST', '/api/items/bulk', { items }, false, { 'Idempotency-Key': cap.submitKey });
     cap.photos = [];
     cap.review = null;
+    cap.removed = [];
+    cap.session++;
+    localFiles.clear(); // 元の写真（File）への参照を手放す
     cap.submitKey = cap.submitSig = null;
-    saveCap();
+    saveCapQuiet();
     toast(`${created.length}品を登録しました！`); haptic('success');
     location.hash = '#/stock?storage=all&sort=created';
   } catch (e) {
@@ -935,8 +1035,11 @@ async function drawStock(alive = () => true) {
   const q = new URLSearchParams({ status: isActive ? 'active' : 'finished', sort: isActive ? st.sort : 'finished' });
   if (st.q) q.set('q', st.q);
   if (st.due && isActive) q.set('due', st.due);
+  // 検索条件を続けて変えたり、別の画面へ移ったりしたときに、遅れて返った古い結果で描き直さない
+  const my = (drawStock.gen = (drawStock.gen || 0) + 1);
+  const tok = route.token;
   const [all, list, s] = await Promise.all(stockUrls().map((u) => api('GET', u)));
-  if (!alive()) return;
+  if (!alive() || my !== drawStock.gen || tok !== route.token) return;
   const counts = { fridge: 0, freezer: 0, pantry: 0 };
   all.forEach((i) => counts[i.storage]++);
   for (const id of [...st.selected]) if (!list.some((i) => i.id === id)) st.selected.delete(id);
@@ -1368,10 +1471,12 @@ function clientCheck(data) {
 
 actions['open-item'] = async (el) => {
   const id = el.dataset.id;
+  const tok = route.token, my = (actions['open-item'].gen = (actions['open-item'].gen || 0) + 1);
   let it;
   try {
     [it] = await Promise.all([api('GET', `/api/items/${id}`), getCatalog()]);
   } catch (e) { return toast(e.message, true); }
+  if (tok !== route.token || my !== actions['open-item'].gen) return; // その間に画面を移った・別の食材を開いた
   const active = it.status === 'active';
   const m = monster(it);
   openDialog(`<div class="sheet-inner">

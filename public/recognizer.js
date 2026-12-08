@@ -51,13 +51,34 @@
     if (scanWorker) return scanWorker;
     scanWorker = new Worker('/scan-worker.js');
     scanWorker.onmessage = (e) => { const w = waiting.get(e.data.id); if (w) { waiting.delete(e.data.id); w(e.data); } };
-    scanWorker.onerror = (e) => {
-      for (const w of waiting.values()) w({ error: e.message || '読み取り機能を読み込めませんでした' });
-      waiting.clear();
-      try { scanWorker.terminate(); } catch { /* 無視 */ }
-      scanWorker = null;
-    };
+    scanWorker.onerror = (e) => resetScanWorker(e.message || '読み取り機能を読み込めませんでした');
+    scanWorker.onmessageerror = () => resetScanWorker('読み取り結果を受け取れませんでした');
     return scanWorker;
+  }
+  /** Worker を作り直す。待っている読み取りはすべて失敗として返す（いつまでも待たせない） */
+  function resetScanWorker(msg) {
+    for (const w of waiting.values()) w({ error: msg });
+    waiting.clear();
+    if (scanWorker) { try { scanWorker.terminate(); } catch { /* 無視 */ } }
+    scanWorker = null;
+  }
+  const SCAN_TIMEOUT = LOW_END ? 45000 : 30000;
+  /**
+   * Worker に頼んで、返事か「時間切れ」か「中止」のどれかを待つ。
+   * 中止しても Worker の中の計算は止まらないので、結果を使わないだけにする（時間切れのときは Worker ごと作り直す）
+   */
+  function askWorker(map, post, { timeout, signal, onTimeout }) {
+    return new Promise((resolve, reject) => {
+      const id = ++seq;
+      let timer = null;
+      const done = (fn, v) => { clearTimeout(timer); map.delete(id); signal?.removeEventListener('abort', onAbort); fn(v); };
+      const onAbort = () => done(reject, new Cancelled());
+      if (signal?.aborted) return reject(new Cancelled());
+      map.set(id, (data) => done(resolve, data));
+      signal?.addEventListener('abort', onAbort, { once: true });
+      timer = setTimeout(() => { done(reject, new Error('読み取りに時間がかかりすぎたので止めました')); onTimeout?.(); }, timeout);
+      try { post(id); } catch (e) { done(reject, e); }
+    });
   }
   function tilesFor(W, H) {
     const long = Math.max(W, H);
@@ -67,13 +88,11 @@
     if (long >= 2600 && !LOW_END) t.push([0.22, 0.22, 0.56, 0.56]); // 中央
     return t;
   }
-  async function zxingScan(canvas) {
+  async function zxingScan(canvas, signal) {
     const W = canvas.width, H = canvas.height;
     const image = canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H);
-    const id = ++seq;
-    const res = await new Promise((resolve) => {
-      waiting.set(id, resolve);
-      getScanWorker().postMessage({ id, image, tiles: tilesFor(W, H), angles: SCAN_ANGLES }, [image.data.buffer]);
+    const res = await askWorker(waiting, (id) => getScanWorker().postMessage({ id, image, tiles: tilesFor(W, H), angles: SCAN_ANGLES }, [image.data.buffer]), {
+      timeout: SCAN_TIMEOUT, signal, onTimeout: () => resetScanWorker('時間切れ'),
     });
     if (res.error) throw new Error(res.error);
     return res.codes;
@@ -90,11 +109,11 @@
       });
     } catch { return []; }
   }
-  async function scanBarcodes(canvas) {
+  async function scanBarcodes(canvas, signal) {
     // 端末の機能と zxing-wasm を両方使う（片方で見つかっても、もう片方の探索を省略しない）
     const [nat, zx] = await Promise.all([
       nativeScan(canvas),
-      zxingScan(canvas).catch((e) => { console.warn('zxing-wasm', e); return null; }),
+      zxingScan(canvas, signal).catch((e) => { if (e instanceof Cancelled) throw e; console.warn('zxing-wasm', e); return null; }),
     ]);
     return { codes: [...nat, ...(zx || [])], zxingOk: zx !== null };
   }
@@ -309,37 +328,52 @@
 
   // ---- 文字の読み取り：PaddleOCR（PP-OCRv5 mobile）を Worker で。読み込めない端末では Tesseract に切り替える ----
   const DET_SIDE = 960; // 文字を探す解像度（長辺）。1600 は少し精度が上がるが約1.7倍遅い（bench 実測）
-  let paddle = null, paddleBroken = false, paddleSeq = 0;
+  let paddle = null, paddleBroken = false;
+  // 一時的な失敗（時間切れ・メモリ不足など）で、ずっと低性能な方式に固定しない：
+  // 失敗したら少し休んで再挑戦し、3回続けて失敗したら、この画面を開いている間は Tesseract を使う
+  let paddleFails = 0, paddleRetryAt = 0;
+  const PADDLE_LOAD_TIMEOUT = 90000, PADDLE_READ_TIMEOUT = LOW_END ? 45000 : 30000;
   const paddleWait = new Map();
+  let paddleWarm = false;
+  function paddleFailed(why) {
+    console.warn('Paddle 失敗', why);
+    paddleFails++;
+    paddleWarm = false; // 作り直した Worker はモデルを読み直す
+    if (paddle) { try { paddle.terminate(); } catch { /* 無視 */ } paddle = null; }
+    for (const w of paddleWait.values()) w({ ok: false, error: why });
+    paddleWait.clear();
+    if (paddleFails >= 3) paddleBroken = true;
+    else paddleRetryAt = Date.now() + 30000 * paddleFails;
+  }
+  const paddleUsable = () => !paddleBroken && Date.now() >= paddleRetryAt;
   function getPaddle() {
-    if (paddleBroken) return null;
+    if (!paddleUsable()) return null;
     if (paddle) return paddle;
     try {
       paddle = new Worker('/ocr-worker.js');
     } catch (e) { console.warn('Paddle worker', e); paddleBroken = true; return null; }
+    const me = paddle;
     paddle.onmessage = (e) => { const w = paddleWait.get(e.data.id); if (w) { paddleWait.delete(e.data.id); w(e.data); } };
-    paddle.onerror = (e) => {
-      console.warn('Paddle worker error', e.message);
-      paddleBroken = true; paddle.terminate(); paddle = null;
-      for (const w of paddleWait.values()) w({ ok: false, error: 'worker error' });
-      paddleWait.clear();
-    };
+    paddle.onerror = (e) => { if (paddle === me) paddleFailed('worker error: ' + (e.message || '')); };
+    paddle.onmessageerror = () => { if (paddle === me) paddleFailed('messageerror'); };
     return paddle;
   }
-  function askPaddle(msg, transfer = []) {
+  function askPaddle(msg, transfer = [], { signal, timeout = PADDLE_READ_TIMEOUT } = {}) {
     const w = getPaddle();
-    if (!w) return Promise.resolve({ ok: false, error: 'unavailable' });
-    const id = ++paddleSeq;
-    return new Promise((resolve) => { paddleWait.set(id, resolve); w.postMessage({ ...msg, id }, transfer); });
+    if (!w) { for (const t of transfer) t.close?.(); return Promise.resolve({ ok: false, error: 'unavailable', skip: true }); }
+    return askWorker(paddleWait, (id) => w.postMessage({ ...msg, id }, transfer), {
+      timeout, signal, onTimeout: () => { if (paddle === w) paddleFailed('timeout'); },
+    }).catch((e) => { if (e instanceof Cancelled) throw e; return { ok: false, error: e.message }; });
   }
-  async function readPaddle(full, timings) {
+  async function readPaddle(full, timings, signal) {
     const bitmap = await createImageBitmap(full);
-    const r = await askPaddle({ bitmap, detSide: DET_SIDE }, [bitmap]);
+    // 初回はモデルの読み込みも含むので長めに待つ
+    const r = await askPaddle({ bitmap, detSide: DET_SIDE }, [bitmap], { signal, timeout: paddleWarm ? PADDLE_READ_TIMEOUT : PADDLE_LOAD_TIMEOUT });
     if (!r.ok) {
-      // モデルが読み込めない・メモリ不足などは、この端末では以後 Tesseract を使う
-      paddleBroken = true; if (paddle) { paddle.terminate(); paddle = null; }
+      if (!r.skip && paddle) paddleFailed(r.error || 'paddle failed');
       throw new Error(r.error || 'paddle failed');
     }
+    paddleFails = 0; paddleWarm = true;
     Object.assign(timings, { ocr: r.timings.ocr, det: r.timings.det, rec: r.timings.rec, ocrLines: r.timings.lines, ocrEngine: 'paddle' });
     return r.texts;
   }
@@ -422,11 +456,11 @@
       onStep('scan');
       // バーコード（Worker）と文字（Tesseract の Worker）は別のスレッドなので並列に動かす
       const tb = now();
-      const barcodeJob = scanBarcodes(full).then((r) => { timings.barcode = Math.round(now() - tb); return r; });
-      const usePaddle = opts.engine !== 'tesseract' && !paddleBroken && opts.ocr !== false;
+      const barcodeJob = scanBarcodes(full, signal).then((r) => { timings.barcode = Math.round(now() - tb); return r; });
+      const usePaddle = opts.engine !== 'tesseract' && paddleUsable() && opts.ocr !== false;
       const tesseract = () => readTexts(full, signal, timings).then((r) => { timings.ocrEngine = 'tesseract'; return r; });
       const textJob = opts.ocr === false ? Promise.resolve([])
-        : (usePaddle ? readPaddle(full, timings).catch((e) => { console.warn('Paddle → Tesseract', e); timings.paddleError = String(e.message || e); return tesseract(); }) : tesseract())
+        : (usePaddle ? readPaddle(full, timings, signal).catch((e) => { if (e instanceof Cancelled) throw e; console.warn('Paddle → Tesseract', e); timings.paddleError = String(e.message || e); return tesseract(); }) : tesseract())
           .catch((e) => { if (e instanceof Cancelled) throw e; console.warn('OCR', e); timings.ocrError = String(e.message || e); return []; });
       const [bc, firstTexts] = await Promise.all([barcodeJob, textJob]);
       check(signal);
@@ -446,12 +480,13 @@
   /** 撮影画面を開いたときに、読み取り機能を先に読み込んでおく */
   function warm() {
     try { getScanWorker().postMessage({ id: 0, image: new ImageData(1, 1), tiles: [] }); } catch { /* 無視 */ }
-    if (paddleBroken) return getOcr().catch(() => {});
-    return askPaddle({ warm: true }).then((r) => {
-      if (!r.ok) { paddleBroken = true; if (paddle) { paddle.terminate(); paddle = null; } return getOcr().catch(() => {}); }
+    if (!paddleUsable()) return getOcr().catch(() => {});
+    return askPaddle({ warm: true }, [], { timeout: PADDLE_LOAD_TIMEOUT }).then((r) => {
+      if (!r.ok) { if (!r.skip) paddleFailed(r.error || 'warm failed'); return getOcr().catch(() => {}); }
+      paddleWarm = true; paddleFails = 0;
       return r;
     });
   }
 
-  window.Recognizer = { recognize, warm, getOcr, Cancelled, engine: () => (paddleBroken ? 'tesseract' : 'paddle'), LOW_END, SCAN_MAX, OCR_MAX, setPsm: (v) => { FIRST_PSM = String(v); } };
+  window.Recognizer = { recognize, warm, getOcr, Cancelled, engine: () => (paddleUsable() ? 'paddle' : 'tesseract'), LOW_END, SCAN_MAX, OCR_MAX, setPsm: (v) => { FIRST_PSM = String(v); } };
 })();

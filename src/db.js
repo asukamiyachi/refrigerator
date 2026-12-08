@@ -458,6 +458,7 @@ function createRepo(db) {
       params.push(q.storage);
     }
     if (q.q) {
+      if (typeof q.q !== 'string' || q.q.length > 40) throw new ValidationError('検索語は40文字以内にしてください');
       where.push("name LIKE ? ESCAPE '\\'");
       params.push('%' + String(q.q).trim().replace(/[\\%_]/g, (c) => '\\' + c) + '%');
     }
