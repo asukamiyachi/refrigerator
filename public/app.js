@@ -14,7 +14,21 @@ function esc(v) {
 
 /** API呼び出し。失敗したら message 付きの Error を投げる */
 // GET の結果を覚えておき、タブ移動ではまずそれで即表示 → 裏で最新を取り直す（stale-while-revalidate）
+// 端末にも保存して、アプリを開き直した直後も前回の内容ですぐ表示する
+const CACHE_KEY = 'apiCache.v1';
 const apiCache = new Map();
+try {
+  for (const [u, data] of JSON.parse(localStorage.getItem(CACHE_KEY) || '[]')) apiCache.set(u, { data, pending: null });
+} catch { /* 壊れていたら使わない */ }
+function saveApiCache() {
+  clearTimeout(saveApiCache.t);
+  saveApiCache.t = setTimeout(() => {
+    try {
+      const list = [...apiCache].filter(([u]) => !u.startsWith('/api/products/')).map(([u, h]) => [u, h.data]);
+      localStorage.setItem(CACHE_KEY, JSON.stringify(list));
+    } catch { /* 容量不足などは無視 */ }
+  }, 300);
+}
 async function api(method, url, body, isRaw = false) {
   if (method === 'GET' && apiCache.has(url) && !api.fresh) {
     const hit = apiCache.get(url);
@@ -23,14 +37,15 @@ async function api(method, url, body, isRaw = false) {
         hit.pending = null;
         const changed = JSON.stringify(d) !== JSON.stringify(hit.data);
         hit.data = d;
+        saveApiCache();
         if (changed) api.onStale?.();
       }).catch(() => { hit.pending = null; });
     }
     return hit.data;
   }
-  if (method !== 'GET') apiCache.clear();
+  if (method !== 'GET') { apiCache.clear(); saveApiCache(); }
   const data = await apiFetch(method, url, body, isRaw);
-  if (method === 'GET') apiCache.set(url, { data, pending: null });
+  if (method === 'GET') { apiCache.set(url, { data, pending: null }); saveApiCache(); }
   return data;
 }
 
@@ -835,17 +850,26 @@ async function renderStock(params, alive) {
   await drawStock(alive);
 }
 
+/** 在庫画面が使う GET の URL（先読みでも使う） */
+function stockUrls(st = stockState) {
+  const isActive = st.view === 'active';
+  const q = new URLSearchParams({ status: isActive ? 'active' : 'finished', sort: isActive ? st.sort : 'finished' });
+  if (st.q) q.set('q', st.q);
+  if (st.due && isActive) q.set('due', st.due);
+  return [
+    '/api/items?status=active' + (st.q ? '&q=' + encodeURIComponent(st.q) : '') + (st.due ? '&due=' + st.due : ''),
+    '/api/items?' + q + (st.storage && isActive ? '&storage=' + st.storage : ''),
+    '/api/settings',
+  ];
+}
+
 async function drawStock(alive = () => true) {
   const st = stockState;
   const isActive = st.view === 'active';
   const q = new URLSearchParams({ status: isActive ? 'active' : 'finished', sort: isActive ? st.sort : 'finished' });
   if (st.q) q.set('q', st.q);
   if (st.due && isActive) q.set('due', st.due);
-  const [all, list, s] = await Promise.all([
-    api('GET', '/api/items?status=active' + (st.q ? '&q=' + encodeURIComponent(st.q) : '') + (st.due ? '&due=' + st.due : '')),
-    api('GET', '/api/items?' + q + (st.storage && isActive ? '&storage=' + st.storage : '')),
-    api('GET', '/api/settings'),
-  ]);
+  const [all, list, s] = await Promise.all(stockUrls().map((u) => api('GET', u)));
   if (!alive()) return;
   const counts = { fridge: 0, freezer: 0, pantry: 0 };
   all.forEach((i) => counts[i.storage]++);
@@ -1356,6 +1380,12 @@ api('GET', '/api/status').then((st) => {
 }).catch(() => {});
 
 route();
+
+// 最初の画面が出たら、ほかのタブのデータも裏で取っておく（初めて開くタブもすぐ出る）
+(window.requestIdleCallback || setTimeout)(() => {
+  const urls = ['/api/summary', ...stockUrls(), '/api/history?limit=20', '/api/catalog'];
+  for (const u of urls) if (!apiCache.has(u)) api('GET', u).catch(() => {});
+}, { timeout: 2000 });
 
 // 画面の部品を端末に保存して、次から速く開く（Service Worker）
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
