@@ -363,7 +363,6 @@ function createRepo(db) {
   const runGuarded = async (stmts) => {
     try { return await db.batch(stmts); } catch (e) {
       if (/CHECK constraint failed/i.test(String(e.message)) && /op_guard|ok = 1/i.test(String(e.message))) throw CONFLICT();
-      if (/CHECK constraint failed/i.test(String(e.message))) throw CONFLICT();
       throw e;
     }
   };
