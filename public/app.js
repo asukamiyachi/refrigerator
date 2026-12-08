@@ -930,6 +930,7 @@ actions['rev-open'] = (el) => { const k = el.dataset.k; if (revOpen.has(k)) revO
 actions['rev-set'] = (el) => {
   const r = cap.review[Number(el.dataset.i)];
   r[el.dataset.k] = el.dataset.v;
+  (r.edited ||= {})[el.dataset.k] = true; // 作り直しても利用者の選択を残す
   if (el.dataset.k === 'storage') r.touchedStorage = true;
   saveCapQuiet(); drawReview();
 };
@@ -939,6 +940,7 @@ actions['rev-date'] = (el) => {
   const d = new Date(TODAY + 'T00:00:00'); d.setDate(d.getDate() + Number(el.dataset.d));
   r.expiryDate = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   r.dateOrigin = 'target'; // 印字ではなく「使い切りの目安」
+  (r.edited ||= {}).expiryDate = true;
   saveCapQuiet(); drawReview();
 };
 actions['rev-restore'] = () => { cap.removed = []; buildReview(); drawReview(); };
@@ -979,7 +981,7 @@ actions['rev-submit'] = async (el) => {
     const items = rows.map((r) => ({
       name: r.name, quantity: r.quantity, storage: r.storage, location: r.location, expiryType: r.expiryType, expiryDate: r.expiryDate, barcode: r.barcode, note: '',
       photo: r.photo && !String(r.photo).startsWith('local-') ? r.photo : '',
-      expirySource: reviewExpirySource(r), confirmed: reviewExpirySource(r) === 'printed',
+      expirySource: reviewExpirySource(r), confirmed: r.confirmed === true, // 利用者が「確認した」を押した行だけ
     }));
     // 通信が切れて再送しても二重登録しないよう、同じ確認内容には同じ操作番号を使う（内容を変えたら新しい番号）
     const sig = JSON.stringify(items);

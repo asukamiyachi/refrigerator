@@ -201,7 +201,8 @@ async function createApp({ dbPath, dataDir, dbUrl, dbAuthToken, auth = createAut
         if (req.method !== 'GET' && req.method !== 'HEAD' && !auth.sameOrigin(req)) return send(res, 403, { error: 'このページからの操作ではないため受け付けませんでした。アプリを開き直してください' });
         if (pathname === '/api/auth' && req.method === 'GET') return send(res, 200, { enabled: auth.enabled, loggedIn: auth.loggedIn(req) });
         if (pathname === '/api/login' && req.method === 'POST') {
-          const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+          // Vercel では x-forwarded-for を Vercel が付ける。それ以外では偽装できるので接続元を使う
+          const ip = process.env.VERCEL ? String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() : String(req.socket.remoteAddress || '');
           if (auth.tooMany(ip)) return send(res, 429, { error: '何度も間違えたので、10分ほど待ってからもう一度試してください' });
           const cookie = auth.login((await readJson(req)).password);
           if (!cookie) { auth.failed(ip); return send(res, 401, { error: '合言葉が違います' }); }
