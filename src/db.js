@@ -489,28 +489,43 @@ function createRepo(db) {
     const tomorrow = dates.addDays(t, 1);
     const weekStart = dates.addDays(t, -6);
     // Turso は1往復が遅いので、独立した問い合わせはまとめて並列に投げる
-    const [settings, active, usedRows, week] = await Promise.all([
-      getSettings(),
+    // 件数は SQL で全件を数える（一覧の上限 500 件に影響されない）。一覧は期限の近い順に上限つきで取る
+    const settings0 = await getSettings();
+    const soonTo = dates.addDays(t, settings0.soonDays);
+    const LIST_MAX = 50;
+    const [settings, cnt, byStorageRows, expiredRows, todayRows, tomorrowRows, soonRows, active, usedRows, week] = await Promise.all([
+      settings0,
+      db.get(`SELECT COUNT(*) AS total,
+          SUM(expiry_date < ?) AS expired,
+          SUM(expiry_date < ? AND expiry_type = 'consume') AS expiredConsume,
+          SUM(expiry_date = ?) AS today,
+          SUM(expiry_date = ?) AS tomorrow,
+          SUM(expiry_date > ? AND expiry_date <= ?) AS soon
+        FROM items WHERE status = 'active'`, t, t, t, tomorrow, tomorrow, soonTo),
+      db.all("SELECT storage, COUNT(*) AS n FROM items WHERE status = 'active' GROUP BY storage"),
+      db.all(`SELECT * FROM items WHERE status = 'active' AND expiry_date < ? ORDER BY expiry_date, id LIMIT ${LIST_MAX}`, t),
+      db.all(`SELECT * FROM items WHERE status = 'active' AND expiry_date = ? ORDER BY id LIMIT ${LIST_MAX}`, t),
+      db.all(`SELECT * FROM items WHERE status = 'active' AND expiry_date = ? ORDER BY id LIMIT ${LIST_MAX}`, tomorrow),
+      db.all(`SELECT * FROM items WHERE status = 'active' AND expiry_date > ? AND expiry_date <= ? ORDER BY expiry_date, id LIMIT ${LIST_MAX}`, tomorrow, soonTo),
+      // レシピの材料探しは期限の近い順に最大500件（それ以上は期限に余裕のある食材なので影響が小さい）
       listItems({ status: 'active' }),
       db.all("SELECT * FROM items WHERE status='used' AND substr(finished_at,1,10)=? AND expiry_date <= ? ORDER BY finished_at", t, tomorrow),
       db.all("SELECT status, COUNT(*) AS n FROM items WHERE status IN ('used','discarded') AND substr(finished_at,1,10) BETWEEN ? AND ? GROUP BY status", weekStart, t),
     ]);
     const byStorage = { fridge: 0, freezer: 0, pantry: 0 };
-    for (const it of active) byStorage[it.storage]++;
-
-    const expired = active.filter((i) => i.urgency === 'expired');
+    for (const r of byStorageRows) byStorage[r.storage] = Number(r.n);
+    const [expired, dueToday, dueTomorrow, soon] = await Promise.all([expiredRows, todayRows, tomorrowRows, soonRows].map(mapRows));
+    const n = (v) => Number(v || 0);
     // 消費期限切れは「食べない」前提。使う候補（今日使うべき・早めに使いたい）には入れず、処分の確認を促す
     const expiredConsume = expired.filter((i) => i.expiryType === 'consume');
     const expiredBest = expired.filter((i) => i.expiryType !== 'consume');
-    const dueToday = active.filter((i) => i.urgency === 'today');
-    const dueTomorrow = active.filter((i) => i.urgency === 'tomorrow');
-    const soon = active.filter((i) => i.urgency === 'soon');
+    const c = { total: n(cnt.total), expired: n(cnt.expired), expiredConsume: n(cnt.expiredConsume), today: n(cnt.today), tomorrow: n(cnt.tomorrow), soon: n(cnt.soon) };
 
     // 今日の使い切りミッション：
     //   期限が明日までの在庫 ＋ 今日「使い切り」にした（期限が明日までだった）食材
     const usedToday = await mapRows(usedRows);
     const missionTargets = [...dueToday, ...dueTomorrow];
-    const mission = { items: [...missionTargets, ...usedToday], done: usedToday.length, total: missionTargets.length + usedToday.length };
+    const mission = { items: [...missionTargets, ...usedToday], done: usedToday.length, total: c.today + c.tomorrow + usedToday.length };
 
     const used = Number(week.find((r) => r.status === 'used')?.n ?? 0);
     const discarded = Number(week.find((r) => r.status === 'discarded')?.n ?? 0);
@@ -519,18 +534,19 @@ function createRepo(db) {
       today: t,
       settings,
       counts: {
-        total: active.length,
-        expired: expired.length,
-        expiredConsume: expiredConsume.length,
-        expiredBest: expiredBest.length,
-        today: dueToday.length,
-        tomorrow: dueTomorrow.length,
-        soon: soon.length,
+        total: c.total,
+        expired: c.expired,
+        expiredConsume: c.expiredConsume,
+        expiredBest: c.expired - c.expiredConsume,
+        today: c.today,
+        tomorrow: c.tomorrow,
+        soon: c.soon,
         // ホームの「今日使うべき」= 賞味期限切れ＋今日まで（消費期限切れは含めない）、「期限注意」= 明日〜注意日数以内
-        useToday: expiredBest.length + dueToday.length,
-        caution: dueTomorrow.length + soon.length,
+        useToday: c.expired - c.expiredConsume + c.today,
+        caution: c.tomorrow + c.soon,
         byStorage,
       },
+      active, // レシピ用（server.js で使い、応答からは外す）
       expired,
       expiredConsume,
       expiredBest,

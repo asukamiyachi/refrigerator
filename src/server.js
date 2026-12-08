@@ -78,8 +78,8 @@ async function createApp({ dbPath, dataDir, dbUrl, dbAuthToken, auth = createAut
   // ---------- ルーティング ----------
   const routes = [
     ['GET', /^\/api\/summary$/, async () => {
-      const s = await repo.summary();
-      return { ...s, recipes: recommend(await repo.listItems({ status: 'active' })) };
+      const { active, ...s } = await repo.summary();
+      return { ...s, recipes: recommend(active) };
     }],
     ['GET', /^\/api\/items$/, (_req, _m, url) => repo.listItems(Object.fromEntries(url.searchParams))],
     ['POST', /^\/api\/items$/, async (req) => repo.createItem(await readJson(req), req.headers['idempotency-key']), 201],

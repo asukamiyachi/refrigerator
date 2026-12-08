@@ -174,3 +174,24 @@ test('本番で永続DBが無いときは保存せずに503（お試しは明示
   assert.equal(r.s, 503);
   assert.match(r.b.error, /TURSO_DATABASE_URL/);
 });
+
+test('在庫が500件を超えても件数は正しい（500・501・1000件）', async () => {
+  const t = await setup();
+  try {
+    let n = 0;
+    for (const target of [500, 501, 1000]) {
+      while (n < target) {
+        const k = Math.min(100, target - n);
+        const items = Array.from({ length: k }, (_, i) => item({ name: `食材${n + i}`, expiryDate: (n + i) % 2 ? '2026-12-01' : '2026-12-20', expiryType: (n + i) % 4 === 1 ? 'consume' : 'best', storage: (n + i) % 3 ? 'fridge' : 'freezer' }));
+        assert.equal((await t.call('POST', '/api/items/bulk', { items })).status, 201);
+        n += k;
+      }
+      const s = (await t.call('GET', '/api/summary')).body;
+      assert.equal(s.counts.total, target);
+      assert.equal(s.counts.expired, Math.floor(target / 2));
+      assert.equal(s.counts.byStorage.fridge + s.counts.byStorage.freezer, target);
+      assert.equal(s.counts.expiredConsume, Array.from({ length: target }, (_, i) => i).filter((i) => i % 4 === 1).length);
+      assert.ok(s.expired.length <= 50); // 一覧は上限つき（全件を毎回送らない）
+    }
+  } finally { t.close(); }
+});
