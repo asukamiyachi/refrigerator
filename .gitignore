@@ -5,3 +5,5 @@ node_modules/
 .vercel
 # 評価用の合成画像（bench/gen.js で作り直せる。正解データ truth.json だけ残す）
 bench/data/**/*.jpg
+test-results/
+playwright-report/

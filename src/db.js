@@ -441,7 +441,8 @@ function createRepo(db) {
   };
 
   /** 一覧（検索・絞り込み・並び替え） */
-  const listItems = async (q = {}) => {
+  /** 一覧・件数で共通の絞り込み条件 */
+  const filterSql = async (q) => {
     const where = [];
     const params = [];
     const status = q.status || 'active';
@@ -469,6 +470,19 @@ function createRepo(db) {
       where.push(`expiry_date ${map[q.due][0]} ?`);
       params.push(map[q.due][1]);
     }
+    return { where, params };
+  };
+
+  /** 保存場所ごとの件数（一覧の上限に関係なく全件を数える） */
+  const countItems = async (q = {}) => {
+    const { where, params } = await filterSql({ ...q, storage: '' });
+    const out = { fridge: 0, freezer: 0, pantry: 0 };
+    for (const r of await db.all(`SELECT storage, COUNT(*) AS n FROM items WHERE ${where.join(' AND ')} GROUP BY storage`, ...params)) out[r.storage] = Number(r.n);
+    return out;
+  };
+
+  const listItems = async (q = {}) => {
+    const { where, params } = await filterSql(q);
     const sorts = {
       expiry: 'expiry_date ASC, id ASC',
       expiryDesc: 'expiry_date DESC, id DESC',
@@ -567,7 +581,7 @@ function createRepo(db) {
 
   return {
     products, getSettings, updateSettings, getItem, createItem, createItems, updateItem,
-    finishItems, moveItems, deleteItem, listItems, summary, history, barcodeName, photoInUse,
+    finishItems, moveItems, deleteItem, listItems, countItems, summary, history, barcodeName, photoInUse,
   };
 }
 
